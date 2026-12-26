@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { DashboardData, SystemDetails } from "../types/system";
+import type { DashboardData, ProcessInfo, SystemDetails } from "../types/system";
 
 const isTauri = () => "__TAURI_INTERNALS__" in window;
 
@@ -15,4 +15,8 @@ export async function getDashboardData(): Promise<DashboardData> {
 export async function getSystemDetails(): Promise<SystemDetails> {
   requireDesktop();
   return invoke<SystemDetails>("get_system_details");
+}
+export async function getProcessList(): Promise<ProcessInfo[]> {
+  requireDesktop();
+  return invoke<ProcessInfo[]>("get_process_list");
 }
