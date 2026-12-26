@@ -21,6 +21,7 @@ pub struct SystemDetails {
     pub disks: Vec<DiskDetails>,
     pub networks: Vec<NetworkDetails>,
     pub sensors: Vec<SensorDetails>,
+    pub wmi: WmiHardwareDetails,
 }
 
 #[derive(Debug, Serialize)]
@@ -85,6 +86,73 @@ pub struct SensorDetails {
     pub label: String,
     pub temperature_celsius: Option<f32>,
     pub max_temperature_celsius: Option<f32>,
+}
+
+#[derive(Debug, Default, Serialize)]
+pub struct WmiHardwareDetails {
+    pub status: String,
+    pub computer: Option<ComputerDetails>,
+    pub motherboard: Option<MotherboardDetails>,
+    pub bios: Option<BiosDetails>,
+    pub processors: Vec<ProcessorPackageDetails>,
+    pub graphics: Vec<GraphicsDetails>,
+    pub memory_modules: Vec<MemoryModuleDetails>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ComputerDetails {
+    pub manufacturer: Option<String>,
+    pub model: Option<String>,
+    pub system_type: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct MotherboardDetails {
+    pub manufacturer: Option<String>,
+    pub product: Option<String>,
+    pub version: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct BiosDetails {
+    pub manufacturer: Option<String>,
+    pub version: Option<String>,
+    pub release_date: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ProcessorPackageDetails {
+    pub name: Option<String>,
+    pub manufacturer: Option<String>,
+    pub socket: Option<String>,
+    pub cores: Option<u32>,
+    pub logical_processors: Option<u32>,
+    pub max_clock_mhz: Option<u32>,
+    pub current_clock_mhz: Option<u32>,
+    pub l2_cache_kb: Option<u32>,
+    pub l3_cache_kb: Option<u32>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct GraphicsDetails {
+    pub name: Option<String>,
+    pub video_processor: Option<String>,
+    pub driver_version: Option<String>,
+    pub adapter_memory_bytes: Option<u64>,
+    pub resolution: Option<String>,
+    pub refresh_rate_hz: Option<u32>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct MemoryModuleDetails {
+    pub capacity_bytes: Option<u64>,
+    pub manufacturer: Option<String>,
+    pub part_number: Option<String>,
+    pub device_locator: Option<String>,
+    pub bank_label: Option<String>,
+    pub speed_mhz: Option<u32>,
+    pub configured_speed_mhz: Option<u32>,
+    pub form_factor: Option<u16>,
 }
 
 #[tauri::command]
