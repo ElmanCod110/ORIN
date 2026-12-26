@@ -35,7 +35,7 @@ pub struct SensorDetails { pub label: String, pub temperature_celsius: Option<f3
 pub fn get_dashboard_data(state: State<'_, AppState>) -> Result<DashboardData, String> {
     let mut system = windows::lock_system(&state)?;
     let snapshot = windows::collect_snapshot(&mut system);
-    let processes = windows::collect_top_processes(&mut system, 8);
+    let processes = windows::collect_top_processes(&mut system, usize::MAX);
     Ok(DashboardData { snapshot, processes })
 }
 
