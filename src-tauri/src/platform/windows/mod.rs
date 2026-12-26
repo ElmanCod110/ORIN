@@ -61,9 +61,7 @@ pub fn collect_top_processes(
         })
         .collect();
 
-    processes.sort_by(|left, right| {
-        right.cpu_usage_percent.total_cmp(&left.cpu_usage_percent)
-    });
+    processes.sort_by(|left, right| right.cpu_usage_percent.total_cmp(&left.cpu_usage_percent));
     processes.truncate(limit);
     processes
 }
