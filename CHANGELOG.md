@@ -5,7 +5,7 @@
 - Separate Overview, Processes and Details into dedicated pages.
 - Add animated sidebar selection and page transitions, with reduced-motion support.
 - Remove chart time-axis labels for a cleaner performance trace.
-- Add on-demand hardware inventory for operating system, CPU, per-logical-processor activity, RAM, swap, storage, network interfaces and exposed thermal sensors.
+- Add on-demand hardware inventory through sysinfo and Windows WMI: operating system, CPU packages/cache, per-logical-processor activity, RAM and individual DIMM modules, logical volumes, physical disk models/firmware, GPU adapters/driver details, motherboard, BIOS, network interfaces and exposed thermal sensors.
 - Keep detailed hardware enumeration outside the one-second telemetry polling loop.
 - Show unavailable values explicitly instead of substituting estimates.
 - Refine Windows desktop window title, initial dimensions and release metadata.
