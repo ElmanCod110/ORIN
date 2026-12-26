@@ -180,18 +180,6 @@ pub fn lock_system(state: &AppState) -> Result<MutexGuard<'_, System>, String> {
         .map_err(|_| "System collector lock is unavailable".to_string())
 }
 
-#[cfg(test)]
-mod tests {
-    use super::normalize_process_cpu;
-
-    #[test]
-    fn process_cpu_is_normalized_to_total_machine_capacity() {
-        assert!((normalize_process_cpu(200.0, 8.0) - 25.0).abs() < f32::EPSILON);
-        assert_eq!(normalize_process_cpu(900.0, 4.0), 100.0);
-        assert_eq!(normalize_process_cpu(25.0, 0.0), 25.0);
-    }
-}
-
 #[cfg(target_os = "windows")]
 #[derive(Deserialize)]
 #[serde(rename_all = "PascalCase")]
@@ -424,3 +412,16 @@ fn collect_wmi_hardware() -> WmiHardwareDetails {
         ..WmiHardwareDetails::default()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::normalize_process_cpu;
+
+    #[test]
+    fn process_cpu_is_normalized_to_total_machine_capacity() {
+        assert!((normalize_process_cpu(200.0, 8.0) - 25.0).abs() < f32::EPSILON);
+        assert_eq!(normalize_process_cpu(900.0, 4.0), 100.0);
+        assert_eq!(normalize_process_cpu(25.0, 0.0), 25.0);
+    }
+}
+
