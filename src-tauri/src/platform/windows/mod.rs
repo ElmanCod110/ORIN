@@ -67,6 +67,15 @@ pub fn collect_top_processes(
     processes
 }
 
+pub fn collect_all_processes(system: &mut MutexGuard<'_, System>) -> Vec<ProcessInfo> {
+    system.refresh_processes_specifics(
+        ProcessesToUpdate::All,
+        true,
+        ProcessRefreshKind::nothing().with_cpu().with_memory(),
+    );
+    collect_top_processes(system, usize::MAX)
+}
+
 pub fn collect_system_details(system: &mut MutexGuard<'_, System>) -> SystemDetails {
     // Detailed inventory is on-demand; it never runs on the one-second overview timer.
     system.refresh_cpu_all();
