@@ -1,11 +1,18 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { DashboardData } from "../types/system";
+import type { DashboardData, SystemDetails } from "../types/system";
 
 const isTauri = () => "__TAURI_INTERNALS__" in window;
 
+function requireDesktop() {
+  if (!isTauri()) throw new Error("System telemetry is available in the ORIN Windows desktop build.");
+}
+
 export async function getDashboardData(): Promise<DashboardData> {
-  if (!isTauri()) {
-    throw new Error("System telemetry is available in the ORIN Windows desktop build.");
-  }
+  requireDesktop();
   return invoke<DashboardData>("get_dashboard_data");
+}
+
+export async function getSystemDetails(): Promise<SystemDetails> {
+  requireDesktop();
+  return invoke<SystemDetails>("get_system_details");
 }
