@@ -33,7 +33,7 @@ export default function App(){
  useEffect(()=>{if(page==="details"&&!details&&!detailsLoading)void refreshDetails();},[page,details,detailsLoading,refreshDetails]);
  useEffect(()=>{if(page!=="processes")return;void refreshProcessList();const id=window.setInterval(()=>{if(document.visibilityState==="visible")void refreshProcessList();},PROCESS_SAMPLE_MS);return()=>window.clearInterval(id);},[page,refreshProcessList]);
  const processes=useMemo(()=>processList.filter(p=>p.name.toLowerCase().includes(query.toLowerCase())),[processList,query]);
- const snapshot=data?.snapshot,cpu=snapshot&&cpuReady?metric(snapshot.cpu_usage_percent):null,memory=snapshot?metric(snapshot.memory_usage_percent):null;
+ const snapshot=data?.snapshot,processCount=processList.length>0?processList.length:null,cpu=snapshot&&cpuReady?metric(snapshot.cpu_usage_percent):null,memory=snapshot?metric(snapshot.memory_usage_percent):null;
  const title=page==="overview"?"System overview":page==="processes"?"Process activity":"System details";
  const subtitle=page==="overview"?"A live reading of what your machine is doing.":page==="processes"?"Inspect running workloads and their resource footprint.":"A hardware-level inventory collected directly from Windows.";
  return <main className="orin-shell"><aside className="rail">
@@ -49,7 +49,7 @@ export default function App(){
   </header>
   {error&&page!=="details"&&<div className="notice"><ShieldCheck size={16}/><span>{error}</span></div>}
   <div className="page-stage" key={page}>
-   {page==="overview"&&<Overview snapshot={snapshot} cpu={cpu} memory={memory} history={history} loading={loading}/>}
+   {page==="overview"&&<Overview snapshot={snapshot} processCount={processCount} cpu={cpu} memory={memory} history={history} loading={loading}/>}
    {page==="processes"&&<Processes processes={processes} count={processList.length} loading={processLoading} query={query} setQuery={setQuery} cpuReady={cpuReady}/>}
    {page==="details"&&<Details data={details} loading={detailsLoading} error={detailsError} onRefresh={()=>void refreshDetails()}/>}
   </div>
@@ -57,16 +57,16 @@ export default function App(){
  </section></main>;
 }
 
-function Overview({snapshot,cpu,memory,history,loading}:{snapshot:DashboardData["snapshot"]|undefined;cpu:number|null;memory:number|null;history:Point[];loading:boolean}){
+function Overview({snapshot,processCount,cpu,memory,history,loading}:{snapshot:DashboardData["snapshot"]|undefined;processCount:number|null;cpu:number|null;memory:number|null;history:Point[];loading:boolean}){
  return <>
-  <section className="readings"><Metric label="PROCESSOR" symbol="01" value={cpu===null?"—":cpu.toFixed(1)} unit={cpu===null?"":"%"} note="Total utilization" percent={cpu}/><Metric label="MEMORY" symbol="02" value={memory===null?"—":memory.toFixed(1)} unit={memory===null?"":"%"} note={snapshot?bytes(snapshot.memory_used_bytes)+" USED / "+bytes(snapshot.memory_total_bytes):"Awaiting sample"} percent={memory}/><Metric label="PROCESSES" symbol="03" value={snapshot?String(snapshot.process_count):"—"} unit="" note="Active process entries" percent={null}/><Metric label="STORAGE" symbol="04" value="—" unit="" note="See complete inventory in Details" percent={null}/></section>
+  <section className="readings"><Metric label="PROCESSOR" symbol="01" value={cpu===null?"—":cpu.toFixed(1)} unit={cpu===null?"":"%"} note="Total utilization" percent={cpu}/><Metric label="MEMORY" symbol="02" value={memory===null?"—":memory.toFixed(1)} unit={memory===null?"":"%"} note={snapshot?bytes(snapshot.memory_used_bytes)+" USED / "+bytes(snapshot.memory_total_bytes):"Awaiting sample"} percent={memory}/><Metric label="PROCESSES" symbol="03" value={processCount===null?"—":String(processCount)} unit="" note="Last process scan" percent={null}/><Metric label="STORAGE" symbol="04" value="—" unit="" note="See complete inventory in Details" percent={null}/></section>
   <div className="section-heading"><div><span className="section-index">A / 01</span><h2>Performance trace</h2></div><span className="section-meta">1 SECOND INTERVAL <i/> LAST 60 SAMPLES</span></div>
   <section className="trace-panel"><div className="trace-legend"><span><i className="legend-cpu"/> CPU</span><span><i className="legend-memory"/> MEMORY</span><span className="trace-unit">UTILIZATION / %</span></div>
    <div className="trace-chart">{history.length>1?<ResponsiveContainer width="100%" height="100%"><AreaChart data={history} margin={{top:12,right:8,left:-24,bottom:0}}><defs><linearGradient id="orinCpuFill" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor="#f4f4f4" stopOpacity={.16}/><stop offset="100%" stopColor="#f4f4f4" stopOpacity={0}/></linearGradient><linearGradient id="orinMemoryFill" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor="#888" stopOpacity={.12}/><stop offset="100%" stopColor="#888" stopOpacity={0}/></linearGradient></defs><CartesianGrid stroke="#242424" strokeDasharray="2 6" vertical={false}/><XAxis dataKey="time" hide/><YAxis domain={[0,100]} tick={{fill:"#777",fontSize:10}} axisLine={false} tickLine={false}/><Tooltip contentStyle={{background:"#101010",border:"1px solid #444",borderRadius:2,color:"#fff",fontSize:11}}/><Area type="monotone" dataKey="cpu" name="CPU" stroke="#f4f4f4" strokeWidth={1.7} fill="url(#orinCpuFill)" isAnimationActive={false} dot={false}/><Area type="monotone" dataKey="memory" name="Memory" stroke="#777" strokeWidth={1.5} fill="url(#orinMemoryFill)" isAnimationActive={false} dot={false}/></AreaChart></ResponsiveContainer>:<div className="trace-empty"><Activity size={19}/><b>{loading?"ACQUIRING FIRST SAMPLE":"COLLECTING PERFORMANCE DATA"}</b><span>History builds as measurements arrive.</span></div>}</div>
    <div className="trace-foot"><span>LOCAL · EPHEMERAL HISTORY</span><span>{history.length.toString().padStart(2,"0")} / 60 POINTS</span></div>
   </section>
   <div className="section-heading process-heading"><div><span className="section-index">A / 02</span><h2>System state</h2></div><span className="section-meta">LIVE TELEMETRY</span></div>
-  <section className="state-strip"><div><span>COLLECTOR</span><b>{snapshot?"OPERATIONAL":"INITIALIZING"}</b></div><div><span>MEMORY CAPACITY</span><b>{snapshot?bytes(snapshot.memory_total_bytes):"—"}</b></div><div><span>RUNNING PROCESSES</span><b>{snapshot?.process_count??"—"}</b></div><div><span>DATA MODEL</span><b>SCHEMA 1</b></div></section>
+  <section className="state-strip"><div><span>COLLECTOR</span><b>{snapshot?"OPERATIONAL":"INITIALIZING"}</b></div><div><span>MEMORY CAPACITY</span><b>{snapshot?bytes(snapshot.memory_total_bytes):"—"}</b></div><div><span>RUNNING PROCESSES</span><b>{processCount===null?"OPEN PROCESSES":String(processCount)}</b></div><div><span>DATA MODEL</span><b>SCHEMA 1</b></div></section>
  </>;
 }
 function Processes({processes,count,loading,query,setQuery,cpuReady}:{processes:ProcessInfo[];count:number;loading:boolean;query:string;setQuery:(s:string)=>void;cpuReady:boolean}){
