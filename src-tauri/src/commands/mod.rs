@@ -29,7 +29,7 @@ pub struct DiskDetails { pub name: String, pub mount_point: String, pub file_sys
 #[derive(Debug, Serialize)]
 pub struct NetworkDetails { pub name: String, pub received_bytes: u64, pub transmitted_bytes: u64, pub total_received_bytes: u64, pub total_transmitted_bytes: u64 }
 #[derive(Debug, Serialize)]
-pub struct SensorDetails { pub label: String, pub temperature_celsius: f32, pub max_temperature_celsius: Option<f32> }
+pub struct SensorDetails { pub label: String, pub temperature_celsius: Option<f32>, pub max_temperature_celsius: Option<f32> }
 
 #[tauri::command]
 pub fn get_dashboard_data(state: State<'_, AppState>) -> Result<DashboardData, String> {
