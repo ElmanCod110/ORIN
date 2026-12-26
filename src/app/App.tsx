@@ -2,20 +2,20 @@ import {useCallback,useEffect,useMemo,useRef,useState} from "react";
 import type {ReactNode} from "react";
 import {Activity,Cpu,RefreshCw,Search,ShieldCheck,SquareActivity,Monitor,Microchip,Database,Wifi,Thermometer,Layers,MemoryStick} from "lucide-react";
 import {Area,AreaChart,CartesianGrid,ResponsiveContainer,Tooltip,XAxis,YAxis} from "recharts";
-import {getDashboardData,getSystemDetails} from "../services/system";
+import {getDashboardData,getProcessList,getSystemDetails} from "../services/system";
 import type {DashboardData,ProcessInfo,SystemDetails} from "../types/system";
 
 type Page="overview"|"processes"|"details";
 type Point={time:string;cpu:number;memory:number};
-const SAMPLE_MS=1000,HISTORY_LIMIT=60;
+const SAMPLE_MS=1000,PROCESS_SAMPLE_MS=2000,HISTORY_LIMIT=60;
 const bytes=(n:number)=>{if(!Number.isFinite(n)||n<0)return "—";const u=["B","KB","MB","GB","TB","PB"];let i=0,v=n;while(v>=1024&&i<u.length-1){v/=1024;i++;}return v.toFixed(i?1:0)+" "+u[i];};
 const pct=(n:number,total:number)=>total>0?(n/total*100).toFixed(1)+"%":"—";
 const metric=(v:DashboardData["snapshot"]["cpu_usage_percent"])=>v.status==="available"?v.value:null;
 const clock=(value:number)=>value?new Date(value*1000).toLocaleTimeString([],{hour:"2-digit",minute:"2-digit",second:"2-digit"}):"—";
 
 export default function App(){
- const [page,setPage]=useState<Page>("overview"),[data,setData]=useState<DashboardData|null>(null),[details,setDetails]=useState<SystemDetails|null>(null);
- const [history,setHistory]=useState<Point[]>([]),[query,setQuery]=useState(""),[loading,setLoading]=useState(true),[detailsLoading,setDetailsLoading]=useState(false);
+ const [page,setPage]=useState<Page>("overview"),[data,setData]=useState<DashboardData|null>(null),[processList,setProcessList]=useState<ProcessInfo[]>([]),[details,setDetails]=useState<SystemDetails|null>(null);
+ const [history,setHistory]=useState<Point[]>([]),[query,setQuery]=useState(""),[loading,setLoading]=useState(true),[processLoading,setProcessLoading]=useState(false),[detailsLoading,setDetailsLoading]=useState(false);
  const [error,setError]=useState<string|null>(null),[detailsError,setDetailsError]=useState<string|null>(null),[updated,setUpdated]=useState<Date|null>(null),[cpuReady,setCpuReady]=useState(false);
  const inFlight=useRef(false),hasBaseline=useRef(false);
  const refresh=useCallback(async()=>{
@@ -27,10 +27,12 @@ export default function App(){
   }catch(e){setError(e instanceof Error?e.message:"Unable to collect system data.");}
   finally{setLoading(false);inFlight.current=false;}
  },[]);
+ const refreshProcessList=useCallback(async()=>{setProcessLoading(true);try{setProcessList(await getProcessList());}catch(e){setError(e instanceof Error?e.message:"Unable to collect process list.");}finally{setProcessLoading(false);}},[]);
  const refreshDetails=useCallback(async()=>{setDetailsLoading(true);setDetailsError(null);try{setDetails(await getSystemDetails());}catch(e){setDetailsError(e instanceof Error?e.message:"Unable to read hardware inventory.");}finally{setDetailsLoading(false);}},[]);
  useEffect(()=>{void refresh();const id=window.setInterval(()=>void refresh(),SAMPLE_MS);const onVisible=()=>{if(document.visibilityState==="visible")void refresh();};document.addEventListener("visibilitychange",onVisible);return()=>{window.clearInterval(id);document.removeEventListener("visibilitychange",onVisible);};},[refresh]);
  useEffect(()=>{if(page==="details"&&!details&&!detailsLoading)void refreshDetails();},[page,details,detailsLoading,refreshDetails]);
- const processes=useMemo(()=>data?.processes.filter(p=>p.name.toLowerCase().includes(query.toLowerCase()))??[],[data,query]);
+ useEffect(()=>{if(page!=="processes")return;void refreshProcessList();const id=window.setInterval(()=>{if(document.visibilityState==="visible")void refreshProcessList();},PROCESS_SAMPLE_MS);return()=>window.clearInterval(id);},[page,refreshProcessList]);
+ const processes=useMemo(()=>processList.filter(p=>p.name.toLowerCase().includes(query.toLowerCase())),[processList,query]);
  const snapshot=data?.snapshot,cpu=snapshot&&cpuReady?metric(snapshot.cpu_usage_percent):null,memory=snapshot?metric(snapshot.memory_usage_percent):null;
  const title=page==="overview"?"System overview":page==="processes"?"Process activity":"System details";
  const subtitle=page==="overview"?"A live reading of what your machine is doing.":page==="processes"?"Inspect running workloads and their resource footprint.":"A hardware-level inventory collected directly from Windows.";
@@ -43,12 +45,12 @@ export default function App(){
   <div className="rail-bottom"><div className="rail-caption">VERSION 0.2.0</div><div className="rail-status"><span/> LOCAL SESSION</div></div>
  </aside><section className="workspace">
   <header className="masthead"><div><div className="overline"><span>PERSONAL SYSTEM INTELLIGENCE</span><b> / </b> WINDOWS</div><h1>{title}<span className="title-period">.</span></h1><p className="intro">{subtitle}</p></div>
-   <div className="mast-actions"><div className="live-state"><span className="live-dot"/>{error?"COLLECTOR ISSUE":"LIVE"}<small>{updated?updated.toLocaleTimeString():"—"}</small></div><button className="icon-button" onClick={()=>page==="details"?void refreshDetails():void refresh()} aria-label="Refresh"><RefreshCw size={15}/></button></div>
+   <div className="mast-actions"><div className="live-state"><span className="live-dot"/>{error?"COLLECTOR ISSUE":"LIVE"}<small>{updated?updated.toLocaleTimeString():"—"}</small></div><button className="icon-button" onClick={()=>page==="details"?void refreshDetails():page==="processes"?void refreshProcessList():void refresh()} aria-label="Refresh"><RefreshCw size={15}/></button></div>
   </header>
   {error&&page!=="details"&&<div className="notice"><ShieldCheck size={16}/><span>{error}</span></div>}
   <div className="page-stage" key={page}>
    {page==="overview"&&<Overview snapshot={snapshot} cpu={cpu} memory={memory} history={history} loading={loading}/>}
-   {page==="processes"&&<Processes processes={processes} count={snapshot?.process_count??0} loading={loading} query={query} setQuery={setQuery} cpuReady={cpuReady}/>}
+   {page==="processes"&&<Processes processes={processes} count={processList.length} loading={processLoading} query={query} setQuery={setQuery} cpuReady={cpuReady}/>}
    {page==="details"&&<Details data={details} loading={detailsLoading} error={detailsError} onRefresh={()=>void refreshDetails()}/>}
   </div>
   <footer className="page-foot"><span>ORIN / SYSTEM INTELLIGENCE / 0.2.0</span><span>OBSERVE <i>—</i> UNDERSTAND</span></footer>
