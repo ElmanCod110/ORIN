@@ -1,7 +1,8 @@
 use crate::{
     commands::{
-        CpuCoreDetails, CpuDetails, DiskDetails, MemoryDetails, NetworkDetails, OsDetails,
-        SensorDetails, SystemDetails,
+        BiosDetails, ComputerDetails, CpuCoreDetails, CpuDetails, DiskDetails, GraphicsDetails,
+        MemoryDetails, MemoryModuleDetails, MotherboardDetails, NetworkDetails, OsDetails,
+        ProcessorPackageDetails, SensorDetails, SystemDetails, WmiHardwareDetails,
     },
     domain::{
         metrics::{MetricStatus, MetricValue, SystemSnapshot},
@@ -11,6 +12,10 @@ use crate::{
 };
 use chrono::Utc;
 use std::sync::MutexGuard;
+#[cfg(target_os = "windows")]
+use serde::Deserialize;
+#[cfg(target_os = "windows")]
+use wmi::WMIConnection;
 use sysinfo::{Components, Disks, Networks, ProcessRefreshKind, ProcessesToUpdate, System};
 
 pub fn collect_snapshot(system: &mut MutexGuard<'_, System>) -> SystemSnapshot {
@@ -165,6 +170,7 @@ pub fn collect_system_details(system: &mut MutexGuard<'_, System>) -> SystemDeta
         disks,
         networks,
         sensors,
+        wmi: collect_wmi_hardware(),
     }
 }
 
@@ -188,5 +194,201 @@ mod tests {
         assert!((normalize_process_cpu(200.0, 8.0) - 25.0).abs() < f32::EPSILON);
         assert_eq!(normalize_process_cpu(900.0, 4.0), 100.0);
         assert_eq!(normalize_process_cpu(25.0, 0.0), 25.0);
+    }
+}
+
+
+#[cfg(target_os = "windows")]
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct WmiComputer {
+    manufacturer: Option<String>,
+    model: Option<String>,
+    system_type: Option<String>,
+}
+
+#[cfg(target_os = "windows")]
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct WmiBoard {
+    manufacturer: Option<String>,
+    product: Option<String>,
+    version: Option<String>,
+}
+
+#[cfg(target_os = "windows")]
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct WmiBios {
+    manufacturer: Option<String>,
+    smbios_bios_version: Option<String>,
+    version: Option<String>,
+    release_date: Option<String>,
+}
+
+#[cfg(target_os = "windows")]
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct WmiProcessor {
+    name: Option<String>,
+    manufacturer: Option<String>,
+    socket_designation: Option<String>,
+    number_of_cores: Option<u32>,
+    number_of_logical_processors: Option<u32>,
+    max_clock_speed: Option<u32>,
+    current_clock_speed: Option<u32>,
+    l2_cache_size: Option<u32>,
+    l3_cache_size: Option<u32>,
+}
+
+#[cfg(target_os = "windows")]
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct WmiGraphics {
+    name: Option<String>,
+    video_processor: Option<String>,
+    driver_version: Option<String>,
+    adapter_ram: Option<u32>,
+    current_horizontal_resolution: Option<u32>,
+    current_vertical_resolution: Option<u32>,
+    current_refresh_rate: Option<u32>,
+}
+
+#[cfg(target_os = "windows")]
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct WmiMemoryModule {
+    capacity: Option<u64>,
+    manufacturer: Option<String>,
+    part_number: Option<String>,
+    device_locator: Option<String>,
+    bank_label: Option<String>,
+    speed: Option<u32>,
+    configured_clock_speed: Option<u32>,
+    form_factor: Option<u16>,
+}
+
+#[cfg(target_os = "windows")]
+fn collect_wmi_hardware() -> WmiHardwareDetails {
+    let connection = match WMIConnection::new() {
+        Ok(connection) => connection,
+        Err(_) => {
+            return WmiHardwareDetails {
+                status: "UNAVAILABLE".into(),
+                ..WmiHardwareDetails::default()
+            };
+        }
+    };
+
+    let computer = connection
+        .raw_query::<WmiComputer>("SELECT Manufacturer, Model, SystemType FROM Win32_ComputerSystem")
+        .ok()
+        .and_then(|mut rows| rows.pop())
+        .map(|row| ComputerDetails {
+            manufacturer: row.manufacturer,
+            model: row.model,
+            system_type: row.system_type,
+        });
+
+    let motherboard = connection
+        .raw_query::<WmiBoard>("SELECT Manufacturer, Product, Version FROM Win32_BaseBoard")
+        .ok()
+        .and_then(|mut rows| rows.pop())
+        .map(|row| MotherboardDetails {
+            manufacturer: row.manufacturer,
+            product: row.product,
+            version: row.version,
+        });
+
+    let bios = connection
+        .raw_query::<WmiBios>("SELECT Manufacturer, SMBIOSBIOSVersion, Version, ReleaseDate FROM Win32_BIOS")
+        .ok()
+        .and_then(|mut rows| rows.pop())
+        .map(|row| BiosDetails {
+            manufacturer: row.manufacturer,
+            version: row.smbios_bios_version.or(row.version),
+            release_date: row.release_date,
+        });
+
+    let processors = connection
+        .raw_query::<WmiProcessor>("SELECT Name, Manufacturer, SocketDesignation, NumberOfCores, NumberOfLogicalProcessors, MaxClockSpeed, CurrentClockSpeed, L2CacheSize, L3CacheSize FROM Win32_Processor")
+        .unwrap_or_default()
+        .into_iter()
+        .map(|row| ProcessorPackageDetails {
+            name: row.name,
+            manufacturer: row.manufacturer,
+            socket: row.socket_designation,
+            cores: row.number_of_cores,
+            logical_processors: row.number_of_logical_processors,
+            max_clock_mhz: row.max_clock_speed,
+            current_clock_mhz: row.current_clock_speed,
+            l2_cache_kb: row.l2_cache_size,
+            l3_cache_kb: row.l3_cache_size,
+        })
+        .collect::<Vec<_>>();
+
+    let graphics = connection
+        .raw_query::<WmiGraphics>("SELECT Name, VideoProcessor, DriverVersion, AdapterRAM, CurrentHorizontalResolution, CurrentVerticalResolution, CurrentRefreshRate FROM Win32_VideoController")
+        .unwrap_or_default()
+        .into_iter()
+        .map(|row| GraphicsDetails {
+            name: row.name,
+            video_processor: row.video_processor,
+            driver_version: row.driver_version,
+            adapter_memory_bytes: row.adapter_ram.map(u64::from),
+            resolution: match (row.current_horizontal_resolution, row.current_vertical_resolution) {
+                (Some(width), Some(height)) => Some(format!("{width} × {height}")),
+                _ => None,
+            },
+            refresh_rate_hz: row.current_refresh_rate,
+        })
+        .collect::<Vec<_>>();
+
+    let memory_modules = connection
+        .raw_query::<WmiMemoryModule>("SELECT Capacity, Manufacturer, PartNumber, DeviceLocator, BankLabel, Speed, ConfiguredClockSpeed, FormFactor FROM Win32_PhysicalMemory")
+        .unwrap_or_default()
+        .into_iter()
+        .map(|row| MemoryModuleDetails {
+            capacity_bytes: row.capacity,
+            manufacturer: row.manufacturer,
+            part_number: row.part_number,
+            device_locator: row.device_locator,
+            bank_label: row.bank_label,
+            speed_mhz: row.speed,
+            configured_speed_mhz: row.configured_clock_speed,
+            form_factor: row.form_factor,
+        })
+        .collect::<Vec<_>>();
+
+    let populated = usize::from(computer.is_some())
+        + usize::from(motherboard.is_some())
+        + usize::from(bios.is_some())
+        + usize::from(!processors.is_empty())
+        + usize::from(!graphics.is_empty())
+        + usize::from(!memory_modules.is_empty());
+    let status = if populated == 0 {
+        "UNAVAILABLE"
+    } else if populated == 6 {
+        "AVAILABLE"
+    } else {
+        "PARTIAL"
+    };
+
+    WmiHardwareDetails {
+        status: status.into(),
+        computer,
+        motherboard,
+        bios,
+        processors,
+        graphics,
+        memory_modules,
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn collect_wmi_hardware() -> WmiHardwareDetails {
+    WmiHardwareDetails {
+        status: "UNSUPPORTED".into(),
+        ..WmiHardwareDetails::default()
     }
 }
