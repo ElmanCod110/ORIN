@@ -91,11 +91,18 @@ pub struct SensorDetails {
 pub fn get_dashboard_data(state: State<'_, AppState>) -> Result<DashboardData, String> {
     let mut system = windows::lock_system(&state)?;
     let snapshot = windows::collect_snapshot(&mut system);
-    let processes = windows::collect_top_processes(&mut system, usize::MAX);
+    let processes = windows::collect_top_processes(&mut system, 8);
     Ok(DashboardData {
         snapshot,
         processes,
     })
+}
+
+
+#[tauri::command]
+pub fn get_process_list(state: State<'_, AppState>) -> Result<Vec<ProcessInfo>, String> {
+    let mut system = windows::lock_system(&state)?;
+    Ok(windows::collect_all_processes(&mut system))
 }
 
 #[tauri::command]
