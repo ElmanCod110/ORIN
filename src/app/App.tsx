@@ -1,4 +1,5 @@
 import {useCallback,useEffect,useMemo,useRef,useState} from "react";
+import type {ReactNode} from "react";
 import {Activity,Cpu,RefreshCw,Search,ShieldCheck,SquareActivity,Monitor,Microchip,Database,Wifi,Thermometer,Layers,MemoryStick} from "lucide-react";
 import {Area,AreaChart,CartesianGrid,ResponsiveContainer,Tooltip,XAxis,YAxis} from "recharts";
 import {getDashboardData,getSystemDetails} from "../services/system";
@@ -93,6 +94,6 @@ function Details({data,loading,error,onRefresh}:{data:SystemDetails|null;loading
  </>;
 }
 function Metric({label,symbol,value,unit,note,percent}:{label:string;symbol:string;value:string;unit:string;note:string;percent:number|null}){return <article className="reading"><div className="reading-head"><span>{symbol}</span><b>{label}</b></div><div className="reading-value">{value}<small>{unit}</small></div><div className="reading-note">{note}</div><div className="reading-track"><i style={{width:(percent===null?0:Math.max(0,Math.min(100,percent)))+"%"}}/></div></article>;}
-function DetailCard({icon,index,title,children}:{icon:React.ReactNode;index:string;title:string;children:React.ReactNode}){return <section className="detail-card"><div className="detail-card-head"><span className="detail-card-icon">{icon}</span><span className="section-index">{index}</span><h3>{title}</h3></div><div className="detail-card-body">{children}</div></section>;}
+function DetailCard({icon,index,title,children}:{icon:ReactNode;index:string;title:string;children:ReactNode}){return <section className="detail-card"><div className="detail-card-head"><span className="detail-card-icon">{icon}</span><span className="section-index">{index}</span><h3>{title}</h3></div><div className="detail-card-body">{children}</div></section>;}
 function DetailRow({label,value}:{label:string;value:string}){return <div className="detail-row"><span>{label}</span><b>{value}</b></div>;}
 function EmptyInfo({text}:{text:string}){return <div className="empty-info">{text}</div>;}
