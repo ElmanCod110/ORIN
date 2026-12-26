@@ -1,4 +1,6 @@
-use crate::{domain::metrics::SystemSnapshot, domain::process::ProcessInfo, platform::windows, AppState};
+use crate::{
+    domain::metrics::SystemSnapshot, domain::process::ProcessInfo, platform::windows, AppState,
+};
 use serde::Serialize;
 use tauri::State;
 
@@ -13,5 +15,8 @@ pub fn get_dashboard_data(state: State<'_, AppState>) -> Result<DashboardData, S
     let mut system = windows::lock_system(&state)?;
     let snapshot = windows::collect_snapshot(&mut system);
     let processes = windows::collect_top_processes(&mut system, 8);
-    Ok(DashboardData { snapshot, processes })
+    Ok(DashboardData {
+        snapshot,
+        processes,
+    })
 }
