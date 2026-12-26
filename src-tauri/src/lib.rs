@@ -25,6 +25,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::get_dashboard_data,
+            commands::get_process_list,
             commands::get_system_details
         ])
         .run(tauri::generate_context!())
