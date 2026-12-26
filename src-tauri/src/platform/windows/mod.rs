@@ -1,0 +1,7 @@
+use crate::{domain::{metrics::{MetricStatus,MetricValue,SystemSnapshot},process::ProcessInfo},AppState};
+use chrono::Utc;
+use std::sync::MutexGuard;
+use sysinfo::System;
+pub fn collect_snapshot(system:&mut MutexGuard<'_,System>)->SystemSnapshot{system.refresh_cpu_usage();system.refresh_memory();system.refresh_processes();let total=system.total_memory();let used=system.used_memory();let memory=if total>0{MetricValue::available(used as f64/total as f64*100.0,"%")}else{MetricValue{value:None,unit:"%",status:MetricStatus::Unavailable}};SystemSnapshot{schema_version:1,observed_at:Utc::now().to_rfc3339(),cpu_usage_percent:MetricValue::available(system.global_cpu_usage() as f64,"%"),memory_total_bytes:total,memory_used_bytes:used,memory_usage_percent:memory,process_count:system.processes().len()}}
+pub fn collect_processes(system:&mut MutexGuard<'_,System>)->Vec<ProcessInfo>{system.refresh_processes();let mut list:Vec<_>=system.processes().iter().map(|(pid,p)|ProcessInfo{pid:pid.as_u32(),name:p.name().to_string_lossy().into_owned(),cpu_usage_percent:p.cpu_usage(),memory_bytes:p.memory(),started_at_epoch_seconds:p.start_time()}).collect();list.sort_by(|a,b|b.cpu_usage_percent.total_cmp(&a.cpu_usage_percent));list}
+pub fn lock_system(state:&AppState)->Result<MutexGuard<'_,System>,String>{state.system.lock().map_err(|_|"System collector lock is unavailable".to_string())}

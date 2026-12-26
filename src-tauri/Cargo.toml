@@ -1,0 +1,25 @@
+[package]
+name = "orin"
+version = "0.1.0"
+description = "ORIN system intelligence desktop application"
+authors = ["ORIN contributors"]
+edition = "2021"
+rust-version = "1.77.2"
+
+[lib]
+name = "orin_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+sysinfo = "0.33"
+tauri = { version = "2", features = [] }
+rusqlite = { version = "0.32", features = ["bundled"] }
+thiserror = "2"
+chrono = { version = "0.4", default-features = false, features = ["clock", "serde"] }
+
+[dev-dependencies]
+tempfile = "3"
