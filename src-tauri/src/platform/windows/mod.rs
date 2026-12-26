@@ -22,12 +22,6 @@ use wmi::WMIConnection;
 pub fn collect_snapshot(system: &mut MutexGuard<'_, System>) -> SystemSnapshot {
     system.refresh_cpu_usage();
     system.refresh_memory();
-    system.refresh_processes_specifics(
-        ProcessesToUpdate::All,
-        true,
-        ProcessRefreshKind::nothing().with_cpu().with_memory(),
-    );
-
     let memory_total = system.total_memory();
     let memory_used = system.used_memory();
     let memory_usage = if memory_total > 0 {
