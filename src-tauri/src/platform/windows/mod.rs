@@ -79,7 +79,7 @@ pub fn collect_system_details(system: &mut MutexGuard<'_, System>) -> SystemDeta
         },
         cpu: CpuDetails {
             brand: cpu_brand, vendor_id: cpu_vendor, logical_processors: cpus.len(),
-            physical_cores: System::physical_core_count(),
+            physical_cores: system.physical_core_count(),
             frequency_mhz: first_cpu.map(|cpu| cpu.frequency()).unwrap_or(0),
             usage_percent: system.global_cpu_usage(), cores,
         },
