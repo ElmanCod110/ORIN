@@ -5,7 +5,7 @@ export interface DashboardData { snapshot: SystemSnapshot; processes: ProcessInf
 export interface CpuCoreInfo { name: string; brand: string; vendor_id: string; frequency_mhz: number; usage_percent: number }
 export interface DiskInfo { name: string; mount_point: string; file_system: string; total_bytes: number; available_bytes: number; removable: boolean }
 export interface NetworkInfo { name: string; received_bytes: number; transmitted_bytes: number; total_received_bytes: number; total_transmitted_bytes: number }
-export interface SensorInfo { label: string; temperature_celsius: number; max_temperature_celsius: number | null }
+export interface SensorInfo { label: string; temperature_celsius: number | null; max_temperature_celsius: number | null }
 export interface SystemDetails {
  collected_at: string;
  os: { name: string; version: string; kernel: string; host_name: string; architecture: string };
