@@ -2,7 +2,8 @@ use crate::{
     commands::{
         BiosDetails, ComputerDetails, CpuCoreDetails, CpuDetails, DiskDetails, GraphicsDetails,
         MemoryDetails, MemoryModuleDetails, MotherboardDetails, NetworkDetails, OsDetails,
-        ProcessorPackageDetails, SensorDetails, SystemDetails, WmiHardwareDetails,
+        PhysicalDiskDetails, ProcessorPackageDetails, SensorDetails, SystemDetails,
+        WmiHardwareDetails,
     },
     domain::{
         metrics::{MetricStatus, MetricValue, SystemSnapshot},
@@ -258,6 +259,18 @@ struct WmiGraphics {
 #[cfg(target_os = "windows")]
 #[derive(Deserialize)]
 #[serde(rename_all = "PascalCase")]
+struct WmiPhysicalDisk {
+    model: Option<String>,
+    manufacturer: Option<String>,
+    interface_type: Option<String>,
+    media_type: Option<String>,
+    firmware_revision: Option<String>,
+    size: Option<u64>,
+}
+
+#[cfg(target_os = "windows")]
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
 struct WmiMemoryModule {
     capacity: Option<u64>,
     manufacturer: Option<String>,
@@ -345,6 +358,20 @@ fn collect_wmi_hardware() -> WmiHardwareDetails {
         })
         .collect::<Vec<_>>();
 
+    let disk_devices = connection
+        .raw_query::<WmiPhysicalDisk>("SELECT Model, Manufacturer, InterfaceType, MediaType, FirmwareRevision, Size FROM Win32_DiskDrive")
+        .unwrap_or_default()
+        .into_iter()
+        .map(|row| PhysicalDiskDetails {
+            model: row.model,
+            manufacturer: row.manufacturer,
+            interface_type: row.interface_type,
+            media_type: row.media_type,
+            firmware_revision: row.firmware_revision,
+            size_bytes: row.size,
+        })
+        .collect::<Vec<_>>();
+
     let memory_modules = connection
         .raw_query::<WmiMemoryModule>("SELECT Capacity, Manufacturer, PartNumber, DeviceLocator, BankLabel, Speed, ConfiguredClockSpeed, FormFactor FROM Win32_PhysicalMemory")
         .unwrap_or_default()
@@ -368,13 +395,14 @@ fn collect_wmi_hardware() -> WmiHardwareDetails {
         !processors.is_empty(),
         !graphics.is_empty(),
         !memory_modules.is_empty(),
+        !disk_devices.is_empty(),
     ]
     .into_iter()
     .filter(|available| *available)
     .count();
     let status = if populated == 0 {
         "UNAVAILABLE"
-    } else if populated == 6 {
+    } else if populated == 7 {
         "AVAILABLE"
     } else {
         "PARTIAL"
@@ -388,6 +416,7 @@ fn collect_wmi_hardware() -> WmiHardwareDetails {
         processors,
         graphics,
         memory_modules,
+        disk_devices,
     }
 }
 
