@@ -11,7 +11,6 @@ src-tauri/gen/
 # Rust
 target/
 **/*.rs.bk
-Cargo.lock
 
 # Local environment
 .env
