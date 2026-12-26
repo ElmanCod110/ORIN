@@ -3,7 +3,28 @@
   "private": true,
   "version": "0.2.0",
   "type": "module",
-  "scripts": {"dev":"vite","build":"tsc -b && vite build","preview":"vite preview","check":"tsc -b --pretty false && vite build","icons":"tauri icon branding/orin-icon.png --output src-tauri/icons","tauri":"tauri"},
-  "dependencies": {"@tauri-apps/api":"^2.9.0","lucide-react":"^0.468.0","react":"^19.0.0","react-dom":"^19.0.0","recharts":"^2.15.0"},
-  "devDependencies": {"@tauri-apps/cli":"^2.9.0","@types/node":"^22.10.2","@types/react":"^19.0.0","@types/react-dom":"^19.0.0","@vitejs/plugin-react":"^4.3.4","typescript":"~5.7.2","vite":"^6.0.5"}
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc -b && vite build",
+    "preview": "vite preview",
+    "check": "tsc -b --pretty false && vite build",
+    "icons": "tauri icon branding/orin-icon.png --output src-tauri/icons",
+    "tauri": "tauri"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "^2.9.0",
+    "lucide-react": "^0.468.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "recharts": "^2.15.0"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.9.0",
+    "@types/node": "^22.10.2",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "@vitejs/plugin-react": "^4.3.4",
+    "typescript": "~5.7.2",
+    "vite": "^6.0.5"
+  }
 }
