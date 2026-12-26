@@ -16,8 +16,8 @@ const clock=(value:number)=>value?new Date(value*1000).toLocaleTimeString([],{ho
 export default function App(){
  const [page,setPage]=useState<Page>("overview"),[data,setData]=useState<DashboardData|null>(null),[processList,setProcessList]=useState<ProcessInfo[]>([]),[details,setDetails]=useState<SystemDetails|null>(null);
  const [history,setHistory]=useState<Point[]>([]),[query,setQuery]=useState(""),[loading,setLoading]=useState(true),[processLoading,setProcessLoading]=useState(false),[detailsLoading,setDetailsLoading]=useState(false);
- const [error,setError]=useState<string|null>(null),[detailsError,setDetailsError]=useState<string|null>(null),[updated,setUpdated]=useState<Date|null>(null),[cpuReady,setCpuReady]=useState(false);
- const inFlight=useRef(false),processInFlight=useRef(false),detailsInFlight=useRef(false),hasBaseline=useRef(false);
+ const [error,setError]=useState<string|null>(null),[detailsError,setDetailsError]=useState<string|null>(null),[updated,setUpdated]=useState<Date|null>(null),[cpuReady,setCpuReady]=useState(false),[processCpuReady,setProcessCpuReady]=useState(false);
+ const inFlight=useRef(false),processInFlight=useRef(false),detailsInFlight=useRef(false),hasBaseline=useRef(false),processSamples=useRef(0);
  const refresh=useCallback(async()=>{
   if(inFlight.current||document.visibilityState!=="visible")return;
   inFlight.current=true;
@@ -27,7 +27,7 @@ export default function App(){
   }catch(e){setError(e instanceof Error?e.message:"Unable to collect system data.");}
   finally{setLoading(false);inFlight.current=false;}
  },[]);
- const refreshProcessList=useCallback(async()=>{if(processInFlight.current||document.visibilityState!=="visible")return;processInFlight.current=true;setProcessLoading(true);try{setProcessList(await getProcessList());setError(null);}catch(e){setError(e instanceof Error?e.message:"Unable to collect process list.");}finally{setProcessLoading(false);processInFlight.current=false;}},[]);
+ const refreshProcessList=useCallback(async()=>{if(processInFlight.current||document.visibilityState!=="visible")return;processInFlight.current=true;setProcessLoading(true);try{const next=await getProcessList();setProcessList(next);processSamples.current+=1;if(processSamples.current>=2)setProcessCpuReady(true);setError(null);}catch(e){setError(e instanceof Error?e.message:"Unable to collect process list.");}finally{setProcessLoading(false);processInFlight.current=false;}},[]);
  const refreshDetails=useCallback(async()=>{if(detailsInFlight.current)return;detailsInFlight.current=true;setDetailsLoading(true);setDetailsError(null);try{setDetails(await getSystemDetails());}catch(e){setDetailsError(e instanceof Error?e.message:"Unable to read hardware inventory.");}finally{setDetailsLoading(false);detailsInFlight.current=false;}},[]);
  useEffect(()=>{if(page!=="overview")return;void refresh();const id=window.setInterval(()=>void refresh(),SAMPLE_MS);const onVisible=()=>{if(document.visibilityState==="visible")void refresh();};document.addEventListener("visibilitychange",onVisible);return()=>{window.clearInterval(id);document.removeEventListener("visibilitychange",onVisible);};},[page,refresh]);
  useEffect(()=>{if(page==="details"&&!details&&!detailsLoading)void refreshDetails();},[page,details,detailsLoading,refreshDetails]);
@@ -50,7 +50,7 @@ export default function App(){
   {error&&page!=="details"&&<div className="notice"><ShieldCheck size={16}/><span>{error}</span></div>}
   <div className="page-stage" key={page}>
    {page==="overview"&&<Overview snapshot={snapshot} processCount={processCount} cpu={cpu} memory={memory} history={history} loading={loading}/>}
-   {page==="processes"&&<Processes processes={processes} count={processList.length} loading={processLoading} query={query} setQuery={setQuery} cpuReady={cpuReady}/>}
+   {page==="processes"&&<Processes processes={processes} count={processList.length} loading={processLoading} query={query} setQuery={setQuery} cpuReady={processCpuReady}/>}
    {page==="details"&&<Details data={details} loading={detailsLoading} error={detailsError} onRefresh={()=>void refreshDetails()}/>}
   </div>
   <footer className="page-foot"><span>ORIN / SYSTEM INTELLIGENCE / 0.2.0</span><span>OBSERVE <i>—</i> UNDERSTAND</span></footer>
