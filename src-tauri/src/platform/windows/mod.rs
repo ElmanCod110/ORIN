@@ -12,12 +12,12 @@ use crate::{
     AppState,
 };
 use chrono::Utc;
-use std::sync::MutexGuard;
 #[cfg(target_os = "windows")]
 use serde::Deserialize;
+use std::sync::MutexGuard;
+use sysinfo::{Components, Disks, Networks, ProcessRefreshKind, ProcessesToUpdate, System};
 #[cfg(target_os = "windows")]
 use wmi::WMIConnection;
-use sysinfo::{Components, Disks, Networks, ProcessRefreshKind, ProcessesToUpdate, System};
 
 pub fn collect_snapshot(system: &mut MutexGuard<'_, System>) -> SystemSnapshot {
     system.refresh_cpu_usage();
@@ -198,7 +198,6 @@ mod tests {
     }
 }
 
-
 #[cfg(target_os = "windows")]
 #[derive(Deserialize)]
 #[serde(rename_all = "PascalCase")]
@@ -295,7 +294,9 @@ fn collect_wmi_hardware() -> WmiHardwareDetails {
     };
 
     let computer = connection
-        .raw_query::<WmiComputer>("SELECT Manufacturer, Model, SystemType FROM Win32_ComputerSystem")
+        .raw_query::<WmiComputer>(
+            "SELECT Manufacturer, Model, SystemType FROM Win32_ComputerSystem",
+        )
         .ok()
         .and_then(|mut rows| rows.pop())
         .map(|row| ComputerDetails {
@@ -315,7 +316,9 @@ fn collect_wmi_hardware() -> WmiHardwareDetails {
         });
 
     let bios = connection
-        .raw_query::<WmiBios>("SELECT Manufacturer, SMBIOSBIOSVersion, Version, ReleaseDate FROM Win32_BIOS")
+        .raw_query::<WmiBios>(
+            "SELECT Manufacturer, SMBIOSBIOSVersion, Version, ReleaseDate FROM Win32_BIOS",
+        )
         .ok()
         .and_then(|mut rows| rows.pop())
         .map(|row| BiosDetails {
