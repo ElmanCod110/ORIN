@@ -98,7 +98,6 @@ pub fn get_dashboard_data(state: State<'_, AppState>) -> Result<DashboardData, S
     })
 }
 
-
 #[tauri::command]
 pub fn get_process_list(state: State<'_, AppState>) -> Result<Vec<ProcessInfo>, String> {
     let mut system = windows::lock_system(&state)?;
