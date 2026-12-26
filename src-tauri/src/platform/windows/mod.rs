@@ -221,6 +221,7 @@ struct WmiBoard {
 #[serde(rename_all = "PascalCase")]
 struct WmiBios {
     manufacturer: Option<String>,
+    #[serde(rename = "SMBIOSBIOSVersion")]
     smbios_bios_version: Option<String>,
     version: Option<String>,
     release_date: Option<String>,
@@ -360,12 +361,17 @@ fn collect_wmi_hardware() -> WmiHardwareDetails {
         })
         .collect::<Vec<_>>();
 
-    let populated = usize::from(computer.is_some())
-        + usize::from(motherboard.is_some())
-        + usize::from(bios.is_some())
-        + usize::from(!processors.is_empty())
-        + usize::from(!graphics.is_empty())
-        + usize::from(!memory_modules.is_empty());
+    let populated = [
+        computer.is_some(),
+        motherboard.is_some(),
+        bios.is_some(),
+        !processors.is_empty(),
+        !graphics.is_empty(),
+        !memory_modules.is_empty(),
+    ]
+    .into_iter()
+    .filter(|available| *available)
+    .count();
     let status = if populated == 0 {
         "UNAVAILABLE"
     } else if populated == 6 {
