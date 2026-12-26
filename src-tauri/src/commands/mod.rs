@@ -97,6 +97,7 @@ pub struct WmiHardwareDetails {
     pub processors: Vec<ProcessorPackageDetails>,
     pub graphics: Vec<GraphicsDetails>,
     pub memory_modules: Vec<MemoryModuleDetails>,
+    pub disk_devices: Vec<PhysicalDiskDetails>,
 }
 
 #[derive(Debug, Serialize)]
@@ -141,6 +142,16 @@ pub struct GraphicsDetails {
     pub adapter_memory_bytes: Option<u64>,
     pub resolution: Option<String>,
     pub refresh_rate_hz: Option<u32>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct PhysicalDiskDetails {
+    pub model: Option<String>,
+    pub manufacturer: Option<String>,
+    pub interface_type: Option<String>,
+    pub media_type: Option<String>,
+    pub firmware_revision: Option<String>,
+    pub size_bytes: Option<u64>,
 }
 
 #[derive(Debug, Serialize)]
