@@ -18,16 +18,21 @@ export default function App(){
  const [loading,setLoading]=useState(true);
  const [error,setError]=useState<string|null>(null);
  const [updated,setUpdated]=useState<Date|null>(null);
+ const [cpuReady,setCpuReady]=useState(false);
  const inFlight=useRef(false);
+ const hasBaseline=useRef(false);
 
  const refresh=useCallback(async()=>{
   if(inFlight.current||document.visibilityState!=="visible")return;
   inFlight.current=true;
   try{
    const next=await getDashboardData();
+   const hadBaseline=hasBaseline.current;
    setData(next);setUpdated(new Date());setError(null);
+   if(hadBaseline)setCpuReady(true);
+   hasBaseline.current=true;
    const cpu=metric(next.snapshot.cpu_usage_percent),memory=metric(next.snapshot.memory_usage_percent);
-   if(cpu!==null&&memory!==null)setHistory(old=>[...old,{time:new Date(next.snapshot.observed_at).toLocaleTimeString([],{minute:"2-digit",second:"2-digit"}),cpu,memory}].slice(-HISTORY_LIMIT));
+   if(hadBaseline&&cpu!==null&&memory!==null)setHistory(old=>[...old,{time:new Date(next.snapshot.observed_at).toLocaleTimeString([],{minute:"2-digit",second:"2-digit"}),cpu,memory}].slice(-HISTORY_LIMIT));
   }catch(e){setError(e instanceof Error?e.message:"Unable to collect system data.");}
   finally{setLoading(false);inFlight.current=false;}
  },[]);
@@ -42,7 +47,7 @@ export default function App(){
 
  const processes=useMemo(()=>data?.processes.filter(p=>p.name.toLowerCase().includes(query.toLowerCase()))??[],[data,query]);
  const snapshot=data?.snapshot;
- const cpu=snapshot?metric(snapshot.cpu_usage_percent):null;
+ const cpu=snapshot&&cpuReady?metric(snapshot.cpu_usage_percent):null;
  const memory=snapshot?metric(snapshot.memory_usage_percent):null;
 
  return <main className="orin-shell">
@@ -81,7 +86,7 @@ export default function App(){
    <section className="process-panel">
     <div className="process-toolbar"><div><b>PROCESS ACTIVITY</b><span>{snapshot? `${snapshot.process_count} DETECTED`:"WAITING FOR DATA"}</span></div><label className="process-search"><Search size={14}/><input value={query} onChange={e=>setQuery(e.target.value)} placeholder="Filter processes"/></label></div>
     <div className="process-table-wrap"><table className="process-table"><thead><tr><th>PROCESS</th><th>PID</th><th>CPU</th><th>MEMORY</th><th>START TIME</th></tr></thead><tbody>
-     {processes.length?processes.map((p:ProcessInfo)=><tr key={`${p.pid}-${p.started_at_epoch_seconds}`}><td><span className="process-glyph">{p.name.slice(0,1).toUpperCase()||"?"}</span><b className="process-name">{p.name||"Unknown process"}</b></td><td className="numeric">{p.pid}</td><td className="numeric cpu-number">{p.cpu_usage_percent.toFixed(1)}<small>%</small></td><td className="numeric">{bytes(p.memory_bytes)}</td><td className="numeric time-number">{clock(p.started_at_epoch_seconds)}</td></tr>):<tr><td colSpan={5} className="table-empty">{loading?"READING PROCESS TABLE":"NO MATCHING PROCESSES"}</td></tr>}
+     {processes.length?processes.map((p:ProcessInfo)=><tr key={`${p.pid}-${p.started_at_epoch_seconds}`}><td><span className="process-glyph">{p.name.slice(0,1).toUpperCase()||"?"}</span><b className="process-name">{p.name||"Unknown process"}</b></td><td className="numeric">{p.pid}</td><td className="numeric cpu-number">{cpuReady?p.cpu_usage_percent.toFixed(1):"—"}{cpuReady&&<small>%</small>}</td><td className="numeric">{bytes(p.memory_bytes)}</td><td className="numeric time-number">{clock(p.started_at_epoch_seconds)}</td></tr>):<tr><td colSpan={5} className="table-empty">{loading?"READING PROCESS TABLE":"NO MATCHING PROCESSES"}</td></tr>}
     </tbody></table></div>
     <div className="process-foot"><span>SHOWING {processes.length} OF {snapshot?.process_count??0}</span><span>CPU NORMALIZED TO TOTAL LOGICAL PROCESSOR CAPACITY</span></div>
    </section>
