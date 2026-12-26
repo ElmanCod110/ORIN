@@ -75,7 +75,7 @@ pub fn collect_system_details(system: &mut MutexGuard<'_, System>) -> SystemDeta
             version: System::os_version().unwrap_or_else(|| "Unavailable".into()),
             kernel: System::kernel_version().unwrap_or_else(|| "Unavailable".into()),
             host_name: System::host_name().unwrap_or_else(|| "Unavailable".into()),
-            architecture: System::cpu_arch().unwrap_or_else(|| "Unavailable".into()),
+            architecture: System::cpu_arch(),
         },
         cpu: CpuDetails {
             brand: cpu_brand, vendor_id: cpu_vendor, logical_processors: cpus.len(),
