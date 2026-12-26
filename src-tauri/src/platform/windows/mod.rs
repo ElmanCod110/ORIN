@@ -424,4 +424,3 @@ mod tests {
         assert_eq!(normalize_process_cpu(25.0, 0.0), 25.0);
     }
 }
-
