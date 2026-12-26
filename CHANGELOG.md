@@ -7,6 +7,8 @@
 - Remove chart time-axis labels for a cleaner performance trace.
 - Add on-demand hardware inventory through sysinfo and Windows WMI: operating system, CPU packages/cache, per-logical-processor activity, RAM and individual DIMM modules, logical volumes, physical disk models/firmware, GPU adapters/driver details, motherboard, BIOS, network interfaces and exposed thermal sensors.
 - Keep process enumeration on the Processes page and detailed hardware inventory on the Details page, outside the one-second CPU/RAM telemetry loop.
+- Wait for a second process sample before displaying per-process CPU usage; prevent overlapping collection requests.
+- Display the last process scan count and the live telemetry sampling interval without triggering extra process scans.
 - Show unavailable values explicitly instead of substituting estimates.
 - Refine Windows desktop window title, initial dimensions and release metadata.
 
