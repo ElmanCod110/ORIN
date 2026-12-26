@@ -17,7 +17,7 @@ export default function App(){
  const [page,setPage]=useState<Page>("overview"),[data,setData]=useState<DashboardData|null>(null),[processList,setProcessList]=useState<ProcessInfo[]>([]),[details,setDetails]=useState<SystemDetails|null>(null);
  const [history,setHistory]=useState<Point[]>([]),[query,setQuery]=useState(""),[loading,setLoading]=useState(true),[processLoading,setProcessLoading]=useState(false),[detailsLoading,setDetailsLoading]=useState(false);
  const [error,setError]=useState<string|null>(null),[detailsError,setDetailsError]=useState<string|null>(null),[updated,setUpdated]=useState<Date|null>(null),[cpuReady,setCpuReady]=useState(false);
- const inFlight=useRef(false),hasBaseline=useRef(false);
+ const inFlight=useRef(false),processInFlight=useRef(false),detailsInFlight=useRef(false),hasBaseline=useRef(false);
  const refresh=useCallback(async()=>{
   if(inFlight.current||document.visibilityState!=="visible")return;
   inFlight.current=true;
@@ -27,9 +27,9 @@ export default function App(){
   }catch(e){setError(e instanceof Error?e.message:"Unable to collect system data.");}
   finally{setLoading(false);inFlight.current=false;}
  },[]);
- const refreshProcessList=useCallback(async()=>{setProcessLoading(true);try{setProcessList(await getProcessList());}catch(e){setError(e instanceof Error?e.message:"Unable to collect process list.");}finally{setProcessLoading(false);}},[]);
- const refreshDetails=useCallback(async()=>{setDetailsLoading(true);setDetailsError(null);try{setDetails(await getSystemDetails());}catch(e){setDetailsError(e instanceof Error?e.message:"Unable to read hardware inventory.");}finally{setDetailsLoading(false);}},[]);
- useEffect(()=>{void refresh();const id=window.setInterval(()=>void refresh(),SAMPLE_MS);const onVisible=()=>{if(document.visibilityState==="visible")void refresh();};document.addEventListener("visibilitychange",onVisible);return()=>{window.clearInterval(id);document.removeEventListener("visibilitychange",onVisible);};},[refresh]);
+ const refreshProcessList=useCallback(async()=>{if(processInFlight.current||document.visibilityState!=="visible")return;processInFlight.current=true;setProcessLoading(true);try{setProcessList(await getProcessList());setError(null);}catch(e){setError(e instanceof Error?e.message:"Unable to collect process list.");}finally{setProcessLoading(false);processInFlight.current=false;}},[]);
+ const refreshDetails=useCallback(async()=>{if(detailsInFlight.current)return;detailsInFlight.current=true;setDetailsLoading(true);setDetailsError(null);try{setDetails(await getSystemDetails());}catch(e){setDetailsError(e instanceof Error?e.message:"Unable to read hardware inventory.");}finally{setDetailsLoading(false);detailsInFlight.current=false;}},[]);
+ useEffect(()=>{if(page!=="overview")return;void refresh();const id=window.setInterval(()=>void refresh(),SAMPLE_MS);const onVisible=()=>{if(document.visibilityState==="visible")void refresh();};document.addEventListener("visibilitychange",onVisible);return()=>{window.clearInterval(id);document.removeEventListener("visibilitychange",onVisible);};},[page,refresh]);
  useEffect(()=>{if(page==="details"&&!details&&!detailsLoading)void refreshDetails();},[page,details,detailsLoading,refreshDetails]);
  useEffect(()=>{if(page!=="processes")return;void refreshProcessList();const id=window.setInterval(()=>{if(document.visibilityState==="visible")void refreshProcessList();},PROCESS_SAMPLE_MS);return()=>window.clearInterval(id);},[page,refreshProcessList]);
  const processes=useMemo(()=>processList.filter(p=>p.name.toLowerCase().includes(query.toLowerCase())),[processList,query]);
