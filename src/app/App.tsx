@@ -1,5 +1,5 @@
 import {useCallback,useEffect,useMemo,useRef,useState} from "react";
-import {Activity,ArrowDownRight,Cpu,Database,HardDrive,MemoryStick,Network,RefreshCw,Search,ShieldCheck,SquareActivity} from "lucide-react";
+import {Activity,Cpu,RefreshCw,Search,ShieldCheck,SquareActivity} from "lucide-react";
 import {Area,AreaChart,CartesianGrid,ResponsiveContainer,Tooltip,XAxis,YAxis} from "recharts";
 import {getDashboardData} from "../services/system";
 import type {DashboardData,ProcessInfo} from "../types/system";
