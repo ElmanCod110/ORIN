@@ -453,10 +453,7 @@ fn build_resource_inspection(
                         },
                         Some(core.brand.clone()),
                         vec![
-                            resource_metric(
-                                "Utilization",
-                                format!("{:.1}%", core.usage_percent),
-                            ),
+                            resource_metric("Utilization", format!("{:.1}%", core.usage_percent)),
                             resource_metric(
                                 "Frequency",
                                 if core.frequency_mhz == 0 {
@@ -494,7 +491,10 @@ fn build_resource_inspection(
                 )
             };
             let metrics = vec![
-                resource_metric("Installed / visible", format_resource_bytes(memory.total_bytes)),
+                resource_metric(
+                    "Installed / visible",
+                    format_resource_bytes(memory.total_bytes),
+                ),
                 resource_metric("In use", format_resource_bytes(memory.used_bytes)),
                 resource_metric("Available", format_resource_bytes(memory.available_bytes)),
                 resource_metric("Utilization", usage),
@@ -517,17 +517,17 @@ fn build_resource_inspection(
                         vec![
                             resource_metric(
                                 "Capacity",
-                                module
-                                    .capacity_bytes
-                                    .map_or_else(|| "Unavailable".to_string(), format_resource_bytes),
+                                module.capacity_bytes.map_or_else(
+                                    || "Unavailable".to_string(),
+                                    format_resource_bytes,
+                                ),
                             ),
                             resource_metric(
                                 "Configured speed",
-                                module
-                                    .configured_speed_mhz
-                                    .map_or_else(|| "Unavailable".to_string(), |value| {
-                                        format!("{value} MHz")
-                                    }),
+                                module.configured_speed_mhz.map_or_else(
+                                    || "Unavailable".to_string(),
+                                    |value| format!("{value} MHz"),
+                                ),
                             ),
                         ],
                     )
@@ -566,7 +566,10 @@ fn build_resource_inspection(
                 resource_metric("Total capacity", format_resource_bytes(total)),
                 resource_metric("Used capacity", format_resource_bytes(occupied)),
                 resource_metric("Available space", format_resource_bytes(available)),
-                resource_metric("Physical drives", details.wmi.disk_devices.len().to_string()),
+                resource_metric(
+                    "Physical drives",
+                    details.wmi.disk_devices.len().to_string(),
+                ),
             ];
             let mut items = details
                 .disks
@@ -589,7 +592,10 @@ fn build_resource_inspection(
                                     disk.total_bytes.saturating_sub(disk.available_bytes),
                                 ),
                             ),
-                            resource_metric("Available", format_resource_bytes(disk.available_bytes)),
+                            resource_metric(
+                                "Available",
+                                format_resource_bytes(disk.available_bytes),
+                            ),
                             resource_metric(
                                 "Removable",
                                 if disk.removable { "Yes" } else { "No" }.to_string(),
@@ -721,8 +727,14 @@ fn build_resource_inspection(
                                     format_resource_bytes,
                                 ),
                             ),
-                            resource_metric("Driver", optional_resource_text(&adapter.driver_version)),
-                            resource_metric("Resolution", optional_resource_text(&adapter.resolution)),
+                            resource_metric(
+                                "Driver",
+                                optional_resource_text(&adapter.driver_version),
+                            ),
+                            resource_metric(
+                                "Resolution",
+                                optional_resource_text(&adapter.resolution),
+                            ),
                             resource_metric(
                                 "Refresh rate",
                                 adapter.refresh_rate_hz.map_or_else(
