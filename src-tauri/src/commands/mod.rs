@@ -5,7 +5,6 @@ use crate::{
 };
 use serde::Serialize;
 use chrono::Utc;
-use rusqlite::params;
 use tauri::State;
 
 #[derive(Debug, Serialize)]
