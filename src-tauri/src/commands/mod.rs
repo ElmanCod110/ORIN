@@ -4,8 +4,8 @@ use crate::{
     AppState,
 };
 use serde::Serialize;
+use chrono::Utc;
 use rusqlite::params;
-use chrono::{DateTime, Utc};
 use tauri::State;
 
 #[derive(Debug, Serialize)]
