@@ -19,13 +19,14 @@ pub fn run() {
             storage::initialize(&app_data_dir.join("orin.sqlite3"))
                 .map_err(std::io::Error::other)?;
             app.manage(AppState {
-                system: Mutex::new(System::new_all()),
+                system: Mutex::new(System::new()),
             });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            commands::get_system_snapshot,
-            commands::get_processes
+            commands::get_dashboard_data,
+            commands::get_process_list,
+            commands::get_system_details
         ])
         .run(tauri::generate_context!())
         .expect("error while running ORIN");

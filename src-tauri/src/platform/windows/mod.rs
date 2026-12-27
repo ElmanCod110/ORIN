@@ -1,4 +1,10 @@
 use crate::{
+    commands::{
+        BiosDetails, ComputerDetails, CpuCoreDetails, CpuDetails, DiskDetails, GraphicsDetails,
+        MemoryDetails, MemoryModuleDetails, MotherboardDetails, NetworkDetails, OsDetails,
+        PhysicalDiskDetails, ProcessorPackageDetails, SensorDetails, SystemDetails,
+        WmiHardwareDetails,
+    },
     domain::{
         metrics::{MetricStatus, MetricValue, SystemSnapshot},
         process::ProcessInfo,
@@ -6,18 +12,16 @@ use crate::{
     AppState,
 };
 use chrono::Utc;
+#[cfg(target_os = "windows")]
+use serde::Deserialize;
 use std::sync::MutexGuard;
-use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
+use sysinfo::{Components, Disks, Networks, ProcessRefreshKind, ProcessesToUpdate, System};
+#[cfg(target_os = "windows")]
+use wmi::WMIConnection;
 
 pub fn collect_snapshot(system: &mut MutexGuard<'_, System>) -> SystemSnapshot {
     system.refresh_cpu_usage();
     system.refresh_memory();
-    system.refresh_processes_specifics(
-        ProcessesToUpdate::All,
-        true,
-        ProcessRefreshKind::nothing().with_cpu().with_memory(),
-    );
-
     let memory_total = system.total_memory();
     let memory_used = system.used_memory();
     let memory_usage = if memory_total > 0 {
@@ -41,27 +45,132 @@ pub fn collect_snapshot(system: &mut MutexGuard<'_, System>) -> SystemSnapshot {
     }
 }
 
-pub fn collect_processes(system: &mut MutexGuard<'_, System>) -> Vec<ProcessInfo> {
-    system.refresh_processes_specifics(
-        ProcessesToUpdate::All,
-        true,
-        ProcessRefreshKind::nothing().with_cpu().with_memory(),
-    );
-
+pub fn collect_top_processes(
+    system: &mut MutexGuard<'_, System>,
+    limit: usize,
+) -> Vec<ProcessInfo> {
+    let logical_cores = system.cpus().len().max(1) as f32;
     let mut processes: Vec<ProcessInfo> = system
         .processes()
         .iter()
         .map(|(pid, process)| ProcessInfo {
             pid: pid.as_u32(),
             name: process.name().to_string_lossy().into_owned(),
-            cpu_usage_percent: process.cpu_usage(),
+            cpu_usage_percent: normalize_process_cpu(process.cpu_usage(), logical_cores),
             memory_bytes: process.memory(),
             started_at_epoch_seconds: process.start_time(),
         })
         .collect();
 
     processes.sort_by(|left, right| right.cpu_usage_percent.total_cmp(&left.cpu_usage_percent));
+    processes.truncate(limit);
     processes
+}
+
+pub fn collect_all_processes(system: &mut MutexGuard<'_, System>) -> Vec<ProcessInfo> {
+    system.refresh_processes_specifics(
+        ProcessesToUpdate::All,
+        true,
+        ProcessRefreshKind::nothing().with_cpu().with_memory(),
+    );
+    collect_top_processes(system, usize::MAX)
+}
+
+pub fn collect_system_details(system: &mut MutexGuard<'_, System>) -> SystemDetails {
+    // Detailed inventory is on-demand; it never runs on the one-second overview timer.
+    system.refresh_cpu_all();
+    system.refresh_memory();
+
+    let cpus = system.cpus();
+    let first_cpu = cpus.first();
+    let cpu_brand = first_cpu
+        .map(|cpu| cpu.brand().trim())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Unavailable")
+        .to_string();
+    let cpu_vendor = first_cpu
+        .map(|cpu| cpu.vendor_id().trim())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Unavailable")
+        .to_string();
+
+    let cores = cpus
+        .iter()
+        .map(|cpu| CpuCoreDetails {
+            name: cpu.name().to_string(),
+            brand: cpu.brand().to_string(),
+            vendor_id: cpu.vendor_id().to_string(),
+            frequency_mhz: cpu.frequency(),
+            usage_percent: cpu.cpu_usage(),
+        })
+        .collect();
+
+    let disks = Disks::new_with_refreshed_list()
+        .iter()
+        .map(|disk| DiskDetails {
+            name: disk.name().to_string_lossy().into_owned(),
+            mount_point: disk.mount_point().to_string_lossy().into_owned(),
+            file_system: disk.file_system().to_string_lossy().into_owned(),
+            total_bytes: disk.total_space(),
+            available_bytes: disk.available_space(),
+            removable: disk.is_removable(),
+        })
+        .collect();
+
+    let networks = Networks::new_with_refreshed_list()
+        .iter()
+        .map(|(name, data)| NetworkDetails {
+            name: name.to_string(),
+            received_bytes: data.received(),
+            transmitted_bytes: data.transmitted(),
+            total_received_bytes: data.total_received(),
+            total_transmitted_bytes: data.total_transmitted(),
+        })
+        .collect();
+
+    let sensors = Components::new_with_refreshed_list()
+        .iter()
+        .map(|sensor| SensorDetails {
+            label: sensor.label().to_string(),
+            temperature_celsius: sensor.temperature(),
+            max_temperature_celsius: sensor.max(),
+        })
+        .collect();
+
+    SystemDetails {
+        collected_at: Utc::now().to_rfc3339(),
+        os: OsDetails {
+            name: System::name().unwrap_or_else(|| "Unavailable".into()),
+            version: System::os_version().unwrap_or_else(|| "Unavailable".into()),
+            kernel: System::kernel_version().unwrap_or_else(|| "Unavailable".into()),
+            host_name: System::host_name().unwrap_or_else(|| "Unavailable".into()),
+            architecture: System::cpu_arch(),
+        },
+        cpu: CpuDetails {
+            brand: cpu_brand,
+            vendor_id: cpu_vendor,
+            logical_processors: cpus.len(),
+            physical_cores: system.physical_core_count(),
+            frequency_mhz: first_cpu.map(|cpu| cpu.frequency()).unwrap_or(0),
+            usage_percent: system.global_cpu_usage(),
+            cores,
+        },
+        memory: MemoryDetails {
+            total_bytes: system.total_memory(),
+            used_bytes: system.used_memory(),
+            available_bytes: system.available_memory(),
+            swap_total_bytes: system.total_swap(),
+            swap_used_bytes: system.used_swap(),
+        },
+        disks,
+        networks,
+        sensors,
+        wmi: collect_wmi_hardware(),
+    }
+}
+
+fn normalize_process_cpu(raw_percent: f32, logical_cores: f32) -> f32 {
+    (raw_percent / logical_cores.max(1.0)).clamp(0.0, 100.0)
 }
 
 pub fn lock_system(state: &AppState) -> Result<MutexGuard<'_, System>, String> {
@@ -69,4 +178,249 @@ pub fn lock_system(state: &AppState) -> Result<MutexGuard<'_, System>, String> {
         .system
         .lock()
         .map_err(|_| "System collector lock is unavailable".to_string())
+}
+
+#[cfg(target_os = "windows")]
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct WmiComputer {
+    manufacturer: Option<String>,
+    model: Option<String>,
+    system_type: Option<String>,
+}
+
+#[cfg(target_os = "windows")]
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct WmiBoard {
+    manufacturer: Option<String>,
+    product: Option<String>,
+    version: Option<String>,
+}
+
+#[cfg(target_os = "windows")]
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct WmiBios {
+    manufacturer: Option<String>,
+    #[serde(rename = "SMBIOSBIOSVersion")]
+    smbios_bios_version: Option<String>,
+    version: Option<String>,
+    release_date: Option<String>,
+}
+
+#[cfg(target_os = "windows")]
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct WmiProcessor {
+    name: Option<String>,
+    manufacturer: Option<String>,
+    socket_designation: Option<String>,
+    number_of_cores: Option<u32>,
+    number_of_logical_processors: Option<u32>,
+    max_clock_speed: Option<u32>,
+    current_clock_speed: Option<u32>,
+    l2_cache_size: Option<u32>,
+    l3_cache_size: Option<u32>,
+}
+
+#[cfg(target_os = "windows")]
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct WmiGraphics {
+    name: Option<String>,
+    video_processor: Option<String>,
+    driver_version: Option<String>,
+    adapter_ram: Option<u32>,
+    current_horizontal_resolution: Option<u32>,
+    current_vertical_resolution: Option<u32>,
+    current_refresh_rate: Option<u32>,
+}
+
+#[cfg(target_os = "windows")]
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct WmiPhysicalDisk {
+    model: Option<String>,
+    manufacturer: Option<String>,
+    interface_type: Option<String>,
+    media_type: Option<String>,
+    firmware_revision: Option<String>,
+    size: Option<u64>,
+}
+
+#[cfg(target_os = "windows")]
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct WmiMemoryModule {
+    capacity: Option<u64>,
+    manufacturer: Option<String>,
+    part_number: Option<String>,
+    device_locator: Option<String>,
+    bank_label: Option<String>,
+    speed: Option<u32>,
+    configured_clock_speed: Option<u32>,
+    form_factor: Option<u16>,
+}
+
+#[cfg(target_os = "windows")]
+fn collect_wmi_hardware() -> WmiHardwareDetails {
+    let connection = match WMIConnection::new() {
+        Ok(connection) => connection,
+        Err(_) => {
+            return WmiHardwareDetails {
+                status: "UNAVAILABLE".into(),
+                ..WmiHardwareDetails::default()
+            };
+        }
+    };
+
+    let computer = connection
+        .raw_query::<WmiComputer>(
+            "SELECT Manufacturer, Model, SystemType FROM Win32_ComputerSystem",
+        )
+        .ok()
+        .and_then(|mut rows| rows.pop())
+        .map(|row| ComputerDetails {
+            manufacturer: row.manufacturer,
+            model: row.model,
+            system_type: row.system_type,
+        });
+
+    let motherboard = connection
+        .raw_query::<WmiBoard>("SELECT Manufacturer, Product, Version FROM Win32_BaseBoard")
+        .ok()
+        .and_then(|mut rows| rows.pop())
+        .map(|row| MotherboardDetails {
+            manufacturer: row.manufacturer,
+            product: row.product,
+            version: row.version,
+        });
+
+    let bios = connection
+        .raw_query::<WmiBios>(
+            "SELECT Manufacturer, SMBIOSBIOSVersion, Version, ReleaseDate FROM Win32_BIOS",
+        )
+        .ok()
+        .and_then(|mut rows| rows.pop())
+        .map(|row| BiosDetails {
+            manufacturer: row.manufacturer,
+            version: row.smbios_bios_version.or(row.version),
+            release_date: row.release_date,
+        });
+
+    let processors = connection
+        .raw_query::<WmiProcessor>("SELECT Name, Manufacturer, SocketDesignation, NumberOfCores, NumberOfLogicalProcessors, MaxClockSpeed, CurrentClockSpeed, L2CacheSize, L3CacheSize FROM Win32_Processor")
+        .unwrap_or_default()
+        .into_iter()
+        .map(|row| ProcessorPackageDetails {
+            name: row.name,
+            manufacturer: row.manufacturer,
+            socket: row.socket_designation,
+            cores: row.number_of_cores,
+            logical_processors: row.number_of_logical_processors,
+            max_clock_mhz: row.max_clock_speed,
+            current_clock_mhz: row.current_clock_speed,
+            l2_cache_kb: row.l2_cache_size,
+            l3_cache_kb: row.l3_cache_size,
+        })
+        .collect::<Vec<_>>();
+
+    let graphics = connection
+        .raw_query::<WmiGraphics>("SELECT Name, VideoProcessor, DriverVersion, AdapterRAM, CurrentHorizontalResolution, CurrentVerticalResolution, CurrentRefreshRate FROM Win32_VideoController")
+        .unwrap_or_default()
+        .into_iter()
+        .map(|row| GraphicsDetails {
+            name: row.name,
+            video_processor: row.video_processor,
+            driver_version: row.driver_version,
+            adapter_memory_bytes: row.adapter_ram.map(u64::from),
+            resolution: match (row.current_horizontal_resolution, row.current_vertical_resolution) {
+                (Some(width), Some(height)) => Some(format!("{width} × {height}")),
+                _ => None,
+            },
+            refresh_rate_hz: row.current_refresh_rate,
+        })
+        .collect::<Vec<_>>();
+
+    let disk_devices = connection
+        .raw_query::<WmiPhysicalDisk>("SELECT Model, Manufacturer, InterfaceType, MediaType, FirmwareRevision, Size FROM Win32_DiskDrive")
+        .unwrap_or_default()
+        .into_iter()
+        .map(|row| PhysicalDiskDetails {
+            model: row.model,
+            manufacturer: row.manufacturer,
+            interface_type: row.interface_type,
+            media_type: row.media_type,
+            firmware_revision: row.firmware_revision,
+            size_bytes: row.size,
+        })
+        .collect::<Vec<_>>();
+
+    let memory_modules = connection
+        .raw_query::<WmiMemoryModule>("SELECT Capacity, Manufacturer, PartNumber, DeviceLocator, BankLabel, Speed, ConfiguredClockSpeed, FormFactor FROM Win32_PhysicalMemory")
+        .unwrap_or_default()
+        .into_iter()
+        .map(|row| MemoryModuleDetails {
+            capacity_bytes: row.capacity,
+            manufacturer: row.manufacturer,
+            part_number: row.part_number,
+            device_locator: row.device_locator,
+            bank_label: row.bank_label,
+            speed_mhz: row.speed,
+            configured_speed_mhz: row.configured_clock_speed,
+            form_factor: row.form_factor,
+        })
+        .collect::<Vec<_>>();
+
+    let populated = [
+        computer.is_some(),
+        motherboard.is_some(),
+        bios.is_some(),
+        !processors.is_empty(),
+        !graphics.is_empty(),
+        !memory_modules.is_empty(),
+        !disk_devices.is_empty(),
+    ]
+    .into_iter()
+    .filter(|available| *available)
+    .count();
+    let status = if populated == 0 {
+        "UNAVAILABLE"
+    } else if populated == 7 {
+        "AVAILABLE"
+    } else {
+        "PARTIAL"
+    };
+
+    WmiHardwareDetails {
+        status: status.into(),
+        computer,
+        motherboard,
+        bios,
+        processors,
+        graphics,
+        memory_modules,
+        disk_devices,
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn collect_wmi_hardware() -> WmiHardwareDetails {
+    WmiHardwareDetails {
+        status: "UNSUPPORTED".into(),
+        ..WmiHardwareDetails::default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::normalize_process_cpu;
+
+    #[test]
+    fn process_cpu_is_normalized_to_total_machine_capacity() {
+        assert!((normalize_process_cpu(200.0, 8.0) - 25.0).abs() < f32::EPSILON);
+        assert_eq!(normalize_process_cpu(900.0, 4.0), 100.0);
+        assert_eq!(normalize_process_cpu(25.0, 0.0), 25.0);
+    }
 }
