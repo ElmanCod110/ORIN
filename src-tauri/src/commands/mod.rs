@@ -1,8 +1,5 @@
 use crate::{
-    domain::{
-        metrics::SystemSnapshot,
-        process::ProcessSnapshot,
-    },
+    domain::{metrics::SystemSnapshot, process::ProcessSnapshot},
     platform::windows,
     AppState,
 };
@@ -172,7 +169,10 @@ pub struct MemoryModuleDetails {
 #[tauri::command]
 pub fn get_dashboard_data(state: State<'_, AppState>) -> Result<DashboardData, String> {
     let mut system = windows::lock_system(&state)?;
-    let mut cpu_tracker = state.cpu.lock().map_err(|_| "CPU collector is unavailable".to_string())?;
+    let mut cpu_tracker = state
+        .cpu
+        .lock()
+        .map_err(|_| "CPU collector is unavailable".to_string())?;
     let snapshot = windows::collect_snapshot(&mut system, &mut cpu_tracker);
     let database = state
         .database
@@ -212,8 +212,14 @@ pub fn get_process_list(state: State<'_, AppState>) -> Result<ProcessSnapshot, S
 #[tauri::command]
 pub fn get_system_details(state: State<'_, AppState>) -> Result<SystemDetails, String> {
     let mut system = windows::lock_system(&state)?;
-    let mut cpu_tracker = state.cpu.lock().map_err(|_| "CPU collector is unavailable".to_string())?;
-    Ok(windows::collect_system_details(&mut system, &mut cpu_tracker))
+    let mut cpu_tracker = state
+        .cpu
+        .lock()
+        .map_err(|_| "CPU collector is unavailable".to_string())?;
+    Ok(windows::collect_system_details(
+        &mut system,
+        &mut cpu_tracker,
+    ))
 }
 
 #[derive(Debug, Serialize)]
@@ -319,7 +325,6 @@ pub fn get_intelligence_feed(state: State<'_, AppState>) -> Result<IntelligenceF
         correlations,
     })
 }
-
 
 fn build_correlations(database: &Connection) -> Result<Vec<CorrelationInsight>, String> {
     let mut episodes = database
@@ -512,7 +517,10 @@ pub fn get_resource_inspection(
     state: State<'_, AppState>,
 ) -> Result<ResourceInspection, String> {
     let mut system = windows::lock_system(&state)?;
-    let mut cpu_tracker = state.cpu.lock().map_err(|_| "CPU collector is unavailable".to_string())?;
+    let mut cpu_tracker = state
+        .cpu
+        .lock()
+        .map_err(|_| "CPU collector is unavailable".to_string())?;
     let details = windows::collect_system_details(&mut system, &mut cpu_tracker);
     build_resource_inspection(&resource, details)
 }
@@ -553,7 +561,10 @@ fn build_resource_inspection(
                 ),
                 resource_metric(
                     "Current utilization",
-                    details.cpu.usage_percent.map_or_else(|| "Unavailable".to_string(), |value| format!("{value:.1}%")),
+                    details
+                        .cpu
+                        .usage_percent
+                        .map_or_else(|| "Unavailable".to_string(), |value| format!("{value:.1}%")),
                 ),
             ];
             let items = details
@@ -894,7 +905,10 @@ pub fn terminate_process(
     state: State<'_, AppState>,
 ) -> Result<TerminatedProcess, String> {
     if started_at_epoch_seconds == 0 {
-        return Err("The process start time is unavailable, so its identity cannot be verified safely.".to_string());
+        return Err(
+            "The process start time is unavailable, so its identity cannot be verified safely."
+                .to_string(),
+        );
     }
     if pid <= 4 || pid == std::process::id() {
         return Err("Windows protected processes cannot be ended from ORIN.".to_string());

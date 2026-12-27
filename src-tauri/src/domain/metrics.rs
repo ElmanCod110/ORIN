@@ -28,15 +28,27 @@ impl MetricValue {
     }
 
     pub fn unavailable(unit: &'static str) -> Self {
-        Self { value: None, unit, status: MetricStatus::Unavailable }
+        Self {
+            value: None,
+            unit,
+            status: MetricStatus::Unavailable,
+        }
     }
 
     pub fn unsupported(unit: &'static str) -> Self {
-        Self { value: None, unit, status: MetricStatus::Unsupported }
+        Self {
+            value: None,
+            unit,
+            status: MetricStatus::Unsupported,
+        }
     }
 
     pub fn error(unit: &'static str) -> Self {
-        Self { value: None, unit, status: MetricStatus::Error }
+        Self {
+            value: None,
+            unit,
+            status: MetricStatus::Error,
+        }
     }
 }
 

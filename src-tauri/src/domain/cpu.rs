@@ -168,7 +168,10 @@ mod tests {
         let mut tracker = CpuUsageTracker::default();
         tracker.observe(sample(1_000, 2_000, 1_000), start);
         let high = tracker
-            .observe(sample(1_100, 2_300, 1_300), start + Duration::from_millis(250))
+            .observe(
+                sample(1_100, 2_300, 1_300),
+                start + Duration::from_millis(250),
+            )
             .unwrap();
         assert!((high.utilization_percent - 83.333333).abs() < 0.01);
         let idle = tracker

@@ -32,11 +32,7 @@ struct FileTime {
 #[cfg(target_os = "windows")]
 #[link(name = "kernel32")]
 extern "system" {
-    fn GetSystemTimes(
-        idle: *mut FileTime,
-        kernel: *mut FileTime,
-        user: *mut FileTime,
-    ) -> i32;
+    fn GetSystemTimes(idle: *mut FileTime, kernel: *mut FileTime, user: *mut FileTime) -> i32;
     fn GetActiveProcessorCount(group_number: u16) -> u32;
 }
 
@@ -84,9 +80,7 @@ fn collect_cpu_metric(tracker: &mut CpuUsageTracker) -> (MetricValue, Option<u64
             ),
             None => (MetricValue::unavailable("%"), None),
         },
-        Err(CpuSourceError::UnsupportedProcessorGroups) => {
-            (MetricValue::unsupported("%"), None)
-        }
+        Err(CpuSourceError::UnsupportedProcessorGroups) => (MetricValue::unsupported("%"), None),
         Err(CpuSourceError::ApiFailure) => (MetricValue::error("%"), None),
     }
 }
@@ -130,11 +124,7 @@ pub fn collect_snapshot(
 #[cfg(target_os = "windows")]
 #[link(name = "psapi")]
 extern "system" {
-    fn EnumProcesses(
-        process_ids: *mut u32,
-        bytes: u32,
-        bytes_returned: *mut u32,
-    ) -> i32;
+    fn EnumProcesses(process_ids: *mut u32, bytes: u32, bytes_returned: *mut u32) -> i32;
 }
 
 #[cfg(target_os = "windows")]

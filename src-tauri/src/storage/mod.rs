@@ -146,7 +146,9 @@ pub fn read_collector_cursor(connection: &Connection, key: &str) -> Result<u64> 
             |row| row.get(0),
         )
         .optional()?;
-    Ok(value.and_then(|value| value.parse::<u64>().ok()).unwrap_or(0))
+    Ok(value
+        .and_then(|value| value.parse::<u64>().ok())
+        .unwrap_or(0))
 }
 
 pub fn record_windows_diagnostics(
@@ -391,7 +393,10 @@ pub fn record_process_snapshot(
         }
 
         for (pid, started_at, name) in &previous {
-            let current_pid = snapshot.processes.iter().find(|process| process.pid == *pid);
+            let current_pid = snapshot
+                .processes
+                .iter()
+                .find(|process| process.pid == *pid);
             if current_pid.is_none() && initialized {
                 tx.execute(
                     "INSERT INTO intelligence_events(occurred_at,kind,title,detail,process_pid,process_started_at,severity) VALUES (?1,'process_stopped',?2,?3,?4,?5,'info')",
@@ -511,10 +516,18 @@ mod tests {
             .expect("elevated sample");
         }
         let cpu_before_confirmation: i64 = connection
-            .query_row("SELECT COUNT(*) FROM intelligence_events WHERE kind='cpu_pressure'", [], |row| row.get(0))
+            .query_row(
+                "SELECT COUNT(*) FROM intelligence_events WHERE kind='cpu_pressure'",
+                [],
+                |row| row.get(0),
+            )
             .expect("CPU pressure count");
         let memory_after_confirmation: i64 = connection
-            .query_row("SELECT COUNT(*) FROM intelligence_events WHERE kind='memory_pressure'", [], |row| row.get(0))
+            .query_row(
+                "SELECT COUNT(*) FROM intelligence_events WHERE kind='memory_pressure'",
+                [],
+                |row| row.get(0),
+            )
             .expect("memory pressure count");
         assert_eq!(cpu_before_confirmation, 0);
         assert_eq!(memory_after_confirmation, 1);
@@ -540,10 +553,18 @@ mod tests {
         )
         .expect("continued pressure");
         let cpu_events: i64 = connection
-            .query_row("SELECT COUNT(*) FROM intelligence_events WHERE kind='cpu_pressure'", [], |row| row.get(0))
+            .query_row(
+                "SELECT COUNT(*) FROM intelligence_events WHERE kind='cpu_pressure'",
+                [],
+                |row| row.get(0),
+            )
             .expect("CPU pressure count");
         let memory_events: i64 = connection
-            .query_row("SELECT COUNT(*) FROM intelligence_events WHERE kind='memory_pressure'", [], |row| row.get(0))
+            .query_row(
+                "SELECT COUNT(*) FROM intelligence_events WHERE kind='memory_pressure'",
+                [],
+                |row| row.get(0),
+            )
             .expect("memory pressure count");
         assert_eq!(cpu_events, 1);
         assert_eq!(memory_events, 1);
@@ -591,7 +612,11 @@ mod tests {
         )
         .expect("missing sample");
         let resolved: i64 = connection
-            .query_row("SELECT COUNT(*) FROM intelligence_events WHERE kind='memory_pressure_resolved'", [], |row| row.get(0))
+            .query_row(
+                "SELECT COUNT(*) FROM intelligence_events WHERE kind='memory_pressure_resolved'",
+                [],
+                |row| row.get(0),
+            )
             .expect("resolved events");
         assert_eq!(resolved, 0);
 
@@ -606,7 +631,11 @@ mod tests {
         )
         .expect("valid recovery sample");
         let resolved: i64 = connection
-            .query_row("SELECT COUNT(*) FROM intelligence_events WHERE kind='memory_pressure_resolved'", [], |row| row.get(0))
+            .query_row(
+                "SELECT COUNT(*) FROM intelligence_events WHERE kind='memory_pressure_resolved'",
+                [],
+                |row| row.get(0),
+            )
             .expect("resolved events");
         assert_eq!(resolved, 1);
     }
@@ -625,10 +654,18 @@ mod tests {
             .expect("record process sample");
 
         let count: i64 = connection
-            .query_row("SELECT COUNT(*) FROM process_telemetry_samples", [], |row| row.get(0))
+            .query_row(
+                "SELECT COUNT(*) FROM process_telemetry_samples",
+                [],
+                |row| row.get(0),
+            )
             .expect("sample count");
         let interval: i64 = connection
-            .query_row("SELECT sample_interval_ms FROM process_telemetry_samples LIMIT 1", [], |row| row.get(0))
+            .query_row(
+                "SELECT sample_interval_ms FROM process_telemetry_samples LIMIT 1",
+                [],
+                |row| row.get(0),
+            )
             .expect("sample interval");
         assert_eq!(count, 1);
         assert_eq!(interval, 2000);
@@ -638,11 +675,16 @@ mod tests {
     fn incomplete_snapshot_never_changes_the_lifecycle_baseline() {
         let connection = Connection::open_in_memory().expect("database");
         connection.execute_batch(INITIAL_SCHEMA).expect("schema");
-        let partial = ProcessSnapshot::incomplete(vec![process(10, "shell.exe")], "enumeration raced");
-        assert!(!record_process_snapshot(&connection, "2026-12-27T10:00:00Z", &partial)
-            .expect("ignore partial snapshot"));
+        let partial =
+            ProcessSnapshot::incomplete(vec![process(10, "shell.exe")], "enumeration raced");
+        assert!(
+            !record_process_snapshot(&connection, "2026-12-27T10:00:00Z", &partial)
+                .expect("ignore partial snapshot")
+        );
         let active_before: i64 = connection
-            .query_row("SELECT COUNT(*) FROM active_processes", [], |row| row.get(0))
+            .query_row("SELECT COUNT(*) FROM active_processes", [], |row| {
+                row.get(0)
+            })
             .expect("active count");
         assert_eq!(active_before, 0);
 
@@ -653,8 +695,10 @@ mod tests {
         )
         .expect("complete baseline");
         let partial_empty = ProcessSnapshot::incomplete(Vec::new(), "collector interrupted");
-        assert!(!record_process_snapshot(&connection, "2026-12-27T10:00:04Z", &partial_empty)
-            .expect("ignore interrupted snapshot"));
+        assert!(
+            !record_process_snapshot(&connection, "2026-12-27T10:00:04Z", &partial_empty)
+                .expect("ignore interrupted snapshot")
+        );
 
         let stopped: i64 = connection
             .query_row(
@@ -664,7 +708,9 @@ mod tests {
             )
             .expect("stopped count");
         let active_after: i64 = connection
-            .query_row("SELECT COUNT(*) FROM active_processes", [], |row| row.get(0))
+            .query_row("SELECT COUNT(*) FROM active_processes", [], |row| {
+                row.get(0)
+            })
             .expect("active count");
         assert_eq!(stopped, 0);
         assert_eq!(active_after, 1);

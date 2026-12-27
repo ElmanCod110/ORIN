@@ -31,7 +31,10 @@ struct ParsedBatch {
 
 #[cfg(target_os = "windows")]
 pub fn collect(connection: &Connection, state: &mut DiagnosticsCollectorState) -> String {
-    if state.last_attempt.is_some_and(|last| last.elapsed() < COLLECTION_INTERVAL) {
+    if state
+        .last_attempt
+        .is_some_and(|last| last.elapsed() < COLLECTION_INTERVAL)
+    {
         return state.last_status.clone();
     }
     state.last_attempt = Some(Instant::now());
@@ -63,11 +66,19 @@ fn format_channel_status(result: Result<usize, String>) -> String {
 }
 
 #[cfg(target_os = "windows")]
-fn collect_channel(connection: &Connection, channel: &str, cursor_key: &str) -> Result<usize, String> {
+fn collect_channel(
+    connection: &Connection,
+    channel: &str,
+    cursor_key: &str,
+) -> Result<usize, String> {
     let stored_cursor = crate::storage::read_collector_cursor(connection, cursor_key)
         .map_err(|_| "Unable to read the Windows diagnostics cursor".to_string())?;
     let latest_record_id = read_latest_record_id(channel)?;
-    let mut cursor = if latest_record_id < stored_cursor { 0 } else { stored_cursor };
+    let mut cursor = if latest_record_id < stored_cursor {
+        0
+    } else {
+        stored_cursor
+    };
     let mut events = Vec::new();
     let mut completed_backlog = false;
 
@@ -134,7 +145,11 @@ fn run_wevtutil_query(channel: &str, query: &str) -> Result<String, String> {
         return Err("Windows Event Log query failed".to_string());
     }
     let xml = String::from_utf8_lossy(&output.stdout).into_owned();
-    if xml.contains("No events were found") { Ok(String::new()) } else { Ok(xml) }
+    if xml.contains("No events were found") {
+        Ok(String::new())
+    } else {
+        Ok(xml)
+    }
 }
 
 #[cfg(target_os = "windows")]
@@ -150,10 +165,13 @@ fn read_latest_record_id(channel: &str) -> Result<u64, String> {
         return Err("Unable to read the latest Windows Event Log record".to_string());
     }
     let xml = String::from_utf8_lossy(&output.stdout);
-    if xml.contains("No events were found") || xml.trim().is_empty() { return Ok(0); }
+    if xml.contains("No events were found") || xml.trim().is_empty() {
+        return Ok(0);
+    }
     let document = roxmltree::Document::parse(&xml)
         .map_err(|_| "Windows returned invalid Event Log XML".to_string())?;
-    document.descendants()
+    document
+        .descendants()
         .find(|node| node.has_tag_name("EventRecordID"))
         .and_then(|node| node.text())
         .and_then(|value| value.parse::<u64>().ok())
@@ -162,43 +180,63 @@ fn read_latest_record_id(channel: &str) -> Result<u64, String> {
 
 #[cfg(target_os = "windows")]
 fn parse_event_xml(channel: &str, xml: &str) -> Result<ParsedBatch, String> {
-    if xml.trim().is_empty() { return Ok(ParsedBatch::default()); }
+    if xml.trim().is_empty() {
+        return Ok(ParsedBatch::default());
+    }
     let document = roxmltree::Document::parse(xml)
         .map_err(|_| "Windows returned malformed Event Log XML".to_string())?;
     let mut batch = ParsedBatch::default();
 
-    for event in document.descendants().filter(|node| node.has_tag_name("Event")) {
-        let system = event.children()
+    for event in document
+        .descendants()
+        .filter(|node| node.has_tag_name("Event"))
+    {
+        let system = event
+            .children()
             .find(|node| node.has_tag_name("System"))
             .ok_or_else(|| "Event Log record had no System section".to_string())?;
-        let record_id = system.children()
+        let record_id = system
+            .children()
             .find(|node| node.has_tag_name("EventRecordID"))
             .and_then(|node| node.text())
             .and_then(|value| value.parse::<u64>().ok())
             .ok_or_else(|| "Event Log record had no valid record ID".to_string())?;
         batch.record_count += 1;
-        batch.max_record_id = Some(batch.max_record_id.map_or(record_id, |current| current.max(record_id)));
+        batch.max_record_id = Some(
+            batch
+                .max_record_id
+                .map_or(record_id, |current| current.max(record_id)),
+        );
 
-        let event_id = system.children()
+        let event_id = system
+            .children()
             .find(|node| node.has_tag_name("EventID"))
             .and_then(|node| node.text())
             .and_then(|value| value.parse::<u32>().ok());
-        let provider = system.children()
+        let provider = system
+            .children()
             .find(|node| node.has_tag_name("Provider"))
             .and_then(|node| node.attribute("Name"))
             .unwrap_or("Unknown provider");
-        let occurred_at = system.children()
+        let occurred_at = system
+            .children()
             .find(|node| node.has_tag_name("TimeCreated"))
             .and_then(|node| node.attribute("SystemTime"))
             .unwrap_or("")
             .to_string();
-        let Some(event_id) = event_id else { continue; };
+        let Some(event_id) = event_id else {
+            continue;
+        };
 
-        let data = event.descendants()
+        let data = event
+            .descendants()
             .filter(|node| node.has_tag_name("Data"))
             .filter_map(|node| {
                 let name = node.attribute("Name")?;
-                Some((name.to_string(), node.text().unwrap_or("").trim().to_string()))
+                Some((
+                    name.to_string(),
+                    node.text().unwrap_or("").trim().to_string(),
+                ))
             })
             .collect::<std::collections::BTreeMap<_, _>>();
 
@@ -236,29 +274,56 @@ fn classify_event(
         ("power_transition", "info", "Windows recorded a power transition",
          "Kernel-Power Event 109 records a shutdown transition and is retained as supporting context.".to_string())
     } else if [1, 17, 18, 19, 20, 47].contains(&event_id) && provider_lower.contains("whea") {
-        let severity = if event_id == 18 { "critical" } else { "warning" };
-        let component = data.get("Component").or_else(|| data.get("ErrorType"))
-            .map(String::as_str).unwrap_or("component not reported");
+        let severity = if event_id == 18 {
+            "critical"
+        } else {
+            "warning"
+        };
+        let component = data
+            .get("Component")
+            .or_else(|| data.get("ErrorType"))
+            .map(String::as_str)
+            .unwrap_or("component not reported");
         ("hardware_error", severity, "Windows Hardware Error Architecture reported a hardware error",
          format!("WHEA Event {event_id}; reported component: {component}. The event is evidence of a hardware-reported error, not a complete diagnosis."))
     } else if event_id == 1000 && provider_lower.contains("application error") {
-        let app = data.get("AppName").or_else(|| data.get("FaultingApplicationName"))
-            .map(String::as_str).unwrap_or("unknown application");
-        let module = data.get("ModuleName").or_else(|| data.get("FaultingModuleName"))
-            .map(String::as_str).unwrap_or("unknown module");
+        let app = data
+            .get("AppName")
+            .or_else(|| data.get("FaultingApplicationName"))
+            .map(String::as_str)
+            .unwrap_or("unknown application");
+        let module = data
+            .get("ModuleName")
+            .or_else(|| data.get("FaultingModuleName"))
+            .map(String::as_str)
+            .unwrap_or("unknown module");
         ("application_crash", "warning", "Windows reported an application crash",
          format!("Application: {app}; faulting module: {module}. File paths and unrelated event payloads are intentionally not retained."))
     } else if event_id == 1002 && provider_lower.contains("application hang") {
-        let app = data.get("AppName").map(String::as_str).unwrap_or("unknown application");
-        ("application_hang", "warning", "Windows reported an application hang",
-         format!("Application: {app}. This confirms a reported hang event, not its root cause."))
+        let app = data
+            .get("AppName")
+            .map(String::as_str)
+            .unwrap_or("unknown application");
+        (
+            "application_hang",
+            "warning",
+            "Windows reported an application hang",
+            format!("Application: {app}. This confirms a reported hang event, not its root cause."),
+        )
     } else if event_id == 1001
         && (provider_lower.contains("windows error reporting")
-            || provider_lower.contains("wer-systemerrorreporting")) {
-        let event_name = data.get("EventName").map(String::as_str).unwrap_or("Windows Error Reporting");
+            || provider_lower.contains("wer-systemerrorreporting"))
+    {
+        let event_name = data
+            .get("EventName")
+            .map(String::as_str)
+            .unwrap_or("Windows Error Reporting");
         if event_name.eq_ignore_ascii_case("LiveKernelEvent") {
             let code = data.get("P1").map(|value| value.trim()).unwrap_or("");
-            let normalized = code.trim_start_matches("0x").trim_start_matches("0X").to_ascii_uppercase();
+            let normalized = code
+                .trim_start_matches("0x")
+                .trim_start_matches("0X")
+                .to_ascii_uppercase();
             if ["141", "117", "116", "193", "1A1"].contains(&normalized.as_str()) {
                 ("graphics_live_kernel_event", "warning", "Windows reported a graphics-related LiveKernelEvent",
                  format!("LiveKernelEvent code {normalized} was reported. This is relevant graphics/driver evidence, but it does not prove that the event caused a visible UI failure."))
@@ -278,5 +343,10 @@ fn classify_event(
     } else {
         return None;
     };
-    Some((result.0.to_string(), result.1.to_string(), result.2.to_string(), result.3))
+    Some((
+        result.0.to_string(),
+        result.1.to_string(),
+        result.2.to_string(),
+        result.3,
+    ))
 }
