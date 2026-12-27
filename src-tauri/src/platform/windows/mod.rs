@@ -7,7 +7,7 @@ use crate::{
     },
     domain::{
         cpu::{CpuTimes, CpuUsageTracker},
-        metrics::{MetricValue, SystemSnapshot},
+        metrics::{MetricStatus, MetricValue, SystemSnapshot},
         process::ProcessInfo,
     },
     AppState,

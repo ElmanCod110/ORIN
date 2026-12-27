@@ -1,4 +1,4 @@
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 /// Cumulative Windows processor times, in 100-nanosecond units.
 /// Kernel time includes idle time; user time does not.
@@ -67,8 +67,6 @@ impl CpuUsageTracker {
         self.previous = None;
     }
 }
-
-pub const MINIMUM_CPU_SAMPLE_INTERVAL: Duration = Duration::from_millis(200);
 
 #[cfg(test)]
 mod tests {
