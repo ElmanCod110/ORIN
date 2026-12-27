@@ -48,16 +48,26 @@ pub fn initialize(path: &Path) -> Result<Connection> {
     Ok(connection)
 }
 
-pub fn record_snapshot(connection: &Connection, observed_at: &str, cpu: Option<f64>, memory_total: u64, memory_used: u64, memory_percent: Option<f64>, process_count: u64) -> Result<()> {
+pub fn record_snapshot(
+    connection: &Connection,
+    observed_at: &str,
+    cpu: Option<f64>,
+    memory_total: u64,
+    memory_used: u64,
+    memory_percent: Option<f64>,
+    process_count: u64,
+) -> Result<()> {
     connection.execute(
         "INSERT INTO telemetry_samples(observed_at, schema_version, cpu_usage_percent, memory_total_bytes, memory_used_bytes, memory_usage_percent, process_count) VALUES (?1, 1, ?2, ?3, ?4, ?5, ?6)",
         params![observed_at, cpu, memory_total, memory_used, memory_percent, process_count],
     )?;
-    let previous: Option<(Option<f64>, Option<f64>)> = connection.query_row(
-        "SELECT cpu_usage_percent, memory_usage_percent FROM telemetry_samples WHERE id < last_insert_rowid() ORDER BY id DESC LIMIT 1",
-        [],
-        |row| Ok((row.get(0)?, row.get(1)?)),
-    ).optional()?;
+    let previous: Option<(Option<f64>, Option<f64>)> = connection
+        .query_row(
+            "SELECT cpu_usage_percent, memory_usage_percent FROM telemetry_samples WHERE id < last_insert_rowid() ORDER BY id DESC LIMIT 1",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
     if let Some((old_cpu, old_memory)) = previous {
         if let Some(current) = cpu {
             if current >= 80.0 && old_cpu.unwrap_or(0.0) < 80.0 {
@@ -76,14 +86,28 @@ pub fn record_snapshot(connection: &Connection, observed_at: &str, cpu: Option<f
             }
         }
     }
-    connection.execute("DELETE FROM telemetry_samples WHERE id < (SELECT MAX(id) - 86400 FROM telemetry_samples)", [])?;
-    connection.execute("DELETE FROM intelligence_events WHERE id < (SELECT MAX(id) - 2000 FROM intelligence_events)", [])?;
+    connection.execute(
+        "DELETE FROM telemetry_samples WHERE id < (SELECT MAX(id) - 86400 FROM telemetry_samples)",
+        [],
+    )?;
+    connection.execute(
+        "DELETE FROM intelligence_events WHERE id < (SELECT MAX(id) - 2000 FROM intelligence_events)",
+        [],
+    )?;
     Ok(())
 }
 
-pub fn record_process_snapshot(connection: &Connection, observed_at: &str, processes: &[crate::domain::process::ProcessInfo]) -> Result<()> {
+pub fn record_process_snapshot(
+    connection: &Connection,
+    observed_at: &str,
+    processes: &[crate::domain::process::ProcessInfo],
+) -> Result<()> {
     let tx = connection.unchecked_transaction()?;
-    let initialized: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM collector_state WHERE key='process_snapshot_initialized')", [], |row| row.get(0))?;
+    let initialized: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM collector_state WHERE key='process_snapshot_initialized')",
+        [],
+        |row| row.get(0),
+    )?;
     for process in processes {
         let exists: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM active_processes WHERE pid=?1 AND started_at=?2)",
@@ -104,14 +128,31 @@ pub fn record_process_snapshot(connection: &Connection, observed_at: &str, proce
         }
     }
     let mut statement = tx.prepare("SELECT pid, started_at, name FROM active_processes")?;
-    let previous = statement.query_map([], |row| Ok((row.get::<_,u32>(0)?, row.get::<_,u64>(1)?, row.get::<_,String>(2)?)))?
+    let previous = statement
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, u32>(0)?,
+                row.get::<_, u64>(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        })?
         .collect::<Result<Vec<_>>>()?;
     drop(statement);
     for (pid, started_at, name) in previous {
-        if initialized && !processes.iter().any(|p| p.pid == pid && p.started_at_epoch_seconds == started_at) {
+        if initialized
+            && !processes
+                .iter()
+                .any(|p| p.pid == pid && p.started_at_epoch_seconds == started_at)
+        {
             tx.execute(
                 "INSERT INTO intelligence_events(occurred_at,kind,title,detail,process_pid,process_started_at,severity) VALUES (?1,'process_stopped',?2,?3,?4,?5,'info')",
-                params![observed_at, format!("{} stopped", name), format!("{} (PID {}) is no longer present in the process snapshot.", name, pid), pid, started_at],
+                params![
+                    observed_at,
+                    format!("{} stopped", name),
+                    format!("{} (PID {}) is no longer present in the process snapshot.", name, pid),
+                    pid,
+                    started_at
+                ],
             )?;
         }
     }
@@ -119,11 +160,22 @@ pub fn record_process_snapshot(connection: &Connection, observed_at: &str, proce
     for process in processes {
         tx.execute(
             "INSERT OR REPLACE INTO active_processes(pid,started_at,name,parent_pid) VALUES (?1,?2,?3,?4)",
-            params![process.pid, process.started_at_epoch_seconds, process.name, process.parent_pid],
+            params![
+                process.pid,
+                process.started_at_epoch_seconds,
+                process.name,
+                process.parent_pid
+            ],
         )?;
     }
-    tx.execute("INSERT OR REPLACE INTO collector_state(key,value) VALUES ('process_snapshot_initialized','true')", [])?;
-    tx.execute("DELETE FROM intelligence_events WHERE id < (SELECT MAX(id) - 2000 FROM intelligence_events)", [])?;
+    tx.execute(
+        "INSERT OR REPLACE INTO collector_state(key,value) VALUES ('process_snapshot_initialized','true')",
+        [],
+    )?;
+    tx.execute(
+        "DELETE FROM intelligence_events WHERE id < (SELECT MAX(id) - 2000 FROM intelligence_events)",
+        [],
+    )?;
     tx.commit()
 }
 
@@ -151,7 +203,11 @@ mod tests {
         drop(initialize(&path).expect("first initialization"));
         drop(initialize(&path).expect("second initialization"));
         let connection = Connection::open(path).expect("open database");
-        let version: i64 = connection.query_row("SELECT MAX(version) FROM schema_migrations", [], |row| row.get(0)).expect("read migration version");
+        let version: i64 = connection
+            .query_row("SELECT MAX(version) FROM schema_migrations", [], |row| {
+                row.get(0)
+            })
+            .expect("read migration version");
         assert_eq!(version, 2);
     }
 
@@ -159,10 +215,41 @@ mod tests {
     fn records_threshold_crossings_once_per_transition() {
         let connection = Connection::open_in_memory().expect("database");
         connection.execute_batch(INITIAL_SCHEMA).expect("schema");
-        record_snapshot(&connection, "2026-12-27T10:00:00Z", Some(40.0), 16000, 8000, Some(50.0), 20).expect("baseline");
-        record_snapshot(&connection, "2026-12-27T10:00:01Z", Some(85.0), 16000, 14500, Some(91.0), 20).expect("cross threshold");
-        record_snapshot(&connection, "2026-12-27T10:00:02Z", Some(88.0), 16000, 14600, Some(92.0), 20).expect("remain elevated");
-        let count: i64 = connection.query_row("SELECT COUNT(*) FROM intelligence_events", [], |row| row.get(0)).expect("count events");
+        record_snapshot(
+            &connection,
+            "2026-12-27T10:00:00Z",
+            Some(40.0),
+            16000,
+            8000,
+            Some(50.0),
+            20,
+        )
+        .expect("baseline");
+        record_snapshot(
+            &connection,
+            "2026-12-27T10:00:01Z",
+            Some(85.0),
+            16000,
+            14500,
+            Some(91.0),
+            20,
+        )
+        .expect("cross threshold");
+        record_snapshot(
+            &connection,
+            "2026-12-27T10:00:02Z",
+            Some(88.0),
+            16000,
+            14600,
+            Some(92.0),
+            20,
+        )
+        .expect("remain elevated");
+        let count: i64 = connection
+            .query_row("SELECT COUNT(*) FROM intelligence_events", [], |row| {
+                row.get(0)
+            })
+            .expect("count events");
         assert_eq!(count, 2);
     }
 
@@ -170,11 +257,31 @@ mod tests {
     fn first_process_scan_is_a_baseline_not_a_flood_of_start_events() {
         let connection = Connection::open_in_memory().expect("database");
         connection.execute_batch(INITIAL_SCHEMA).expect("schema");
-        record_process_snapshot(&connection, "2026-12-27T10:00:00Z", &[process(10, "shell.exe")]).expect("baseline");
-        let initial: i64 = connection.query_row("SELECT COUNT(*) FROM intelligence_events", [], |row| row.get(0)).expect("initial count");
+        record_process_snapshot(
+            &connection,
+            "2026-12-27T10:00:00Z",
+            &[process(10, "shell.exe")],
+        )
+        .expect("baseline");
+        let initial: i64 = connection
+            .query_row("SELECT COUNT(*) FROM intelligence_events", [], |row| {
+                row.get(0)
+            })
+            .expect("initial count");
         assert_eq!(initial, 0);
-        record_process_snapshot(&connection, "2026-12-27T10:00:02Z", &[process(10, "shell.exe"), process(11, "editor.exe")]).expect("new process");
-        let started: i64 = connection.query_row("SELECT COUNT(*) FROM intelligence_events WHERE kind='process_started'", [], |row| row.get(0)).expect("start count");
+        record_process_snapshot(
+            &connection,
+            "2026-12-27T10:00:02Z",
+            &[process(10, "shell.exe"), process(11, "editor.exe")],
+        )
+        .expect("new process");
+        let started: i64 = connection
+            .query_row(
+                "SELECT COUNT(*) FROM intelligence_events WHERE kind='process_started'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("start count");
         assert_eq!(started, 1);
     }
 }
