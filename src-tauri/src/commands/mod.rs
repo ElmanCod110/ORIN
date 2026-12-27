@@ -1,5 +1,5 @@
 use crate::{
-    domain::{metrics::SystemSnapshot, process::{ProcessInfo, ProcessSnapshot}},
+    domain::{metrics::SystemSnapshot, process::ProcessSnapshot},
     platform::windows,
     AppState,
 };

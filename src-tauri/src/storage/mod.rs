@@ -278,6 +278,88 @@ mod tests {
     }
 
     #[test]
+    fn incomplete_snapshot_never_changes_the_lifecycle_baseline() {
+        let connection = Connection::open_in_memory().expect("database");
+        connection.execute_batch(INITIAL_SCHEMA).expect("schema");
+        let partial = ProcessSnapshot::incomplete(vec![process(10, "shell.exe")], "enumeration raced");
+        assert!(!record_process_snapshot(&connection, "2026-12-27T10:00:00Z", &partial)
+            .expect("ignore partial snapshot"));
+        let active_before: i64 = connection
+            .query_row("SELECT COUNT(*) FROM active_processes", [], |row| row.get(0))
+            .expect("active count");
+        assert_eq!(active_before, 0);
+
+        record_process_snapshot(
+            &connection,
+            "2026-12-27T10:00:02Z",
+            &ProcessSnapshot::complete(vec![process(10, "shell.exe")]),
+        )
+        .expect("complete baseline");
+        let partial_empty = ProcessSnapshot::incomplete(Vec::new(), "collector interrupted");
+        assert!(!record_process_snapshot(&connection, "2026-12-27T10:00:04Z", &partial_empty)
+            .expect("ignore interrupted snapshot"));
+
+        let stopped: i64 = connection
+            .query_row(
+                "SELECT COUNT(*) FROM intelligence_events WHERE kind='process_stopped'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("stopped count");
+        let active_after: i64 = connection
+            .query_row("SELECT COUNT(*) FROM active_processes", [], |row| row.get(0))
+            .expect("active count");
+        assert_eq!(stopped, 0);
+        assert_eq!(active_after, 1);
+    }
+
+    #[test]
+    fn pid_reuse_is_a_single_identity_transition_not_start_plus_stop() {
+        let connection = Connection::open_in_memory().expect("database");
+        connection.execute_batch(INITIAL_SCHEMA).expect("schema");
+        record_process_snapshot(
+            &connection,
+            "2026-12-27T10:00:00Z",
+            &ProcessSnapshot::complete(vec![process(10, "old.exe")]),
+        )
+        .expect("baseline");
+
+        let mut replacement = process(10, "new.exe");
+        replacement.started_at_epoch_seconds += 10;
+        record_process_snapshot(
+            &connection,
+            "2026-12-27T10:00:02Z",
+            &ProcessSnapshot::complete(vec![replacement]),
+        )
+        .expect("PID reuse");
+
+        let reused: i64 = connection
+            .query_row(
+                "SELECT COUNT(*) FROM intelligence_events WHERE kind='process_pid_reused'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("reuse count");
+        let starts: i64 = connection
+            .query_row(
+                "SELECT COUNT(*) FROM intelligence_events WHERE kind='process_started'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("start count");
+        let stops: i64 = connection
+            .query_row(
+                "SELECT COUNT(*) FROM intelligence_events WHERE kind='process_stopped'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("stop count");
+        assert_eq!(reused, 1);
+        assert_eq!(starts, 0);
+        assert_eq!(stops, 0);
+    }
+
+    #[test]
     fn first_process_scan_is_a_baseline_not_a_flood_of_start_events() {
         let connection = Connection::open_in_memory().expect("database");
         connection.execute_batch(INITIAL_SCHEMA).expect("schema");
