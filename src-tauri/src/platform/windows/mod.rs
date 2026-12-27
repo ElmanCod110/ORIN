@@ -165,7 +165,6 @@ fn enumerate_process_ids() -> Result<Vec<u32>, String> {
     }
 }
 
-#[cfg(target_os = "windows")]
 fn normalize_process_cpu(raw_percent: f32, logical_cores: usize) -> Option<f32> {
     if !raw_percent.is_finite() || raw_percent < 0.0 || logical_cores == 0 {
         return None;

@@ -782,6 +782,9 @@ pub fn terminate_process(
     started_at_epoch_seconds: u64,
     state: State<'_, AppState>,
 ) -> Result<TerminatedProcess, String> {
+    if started_at_epoch_seconds == 0 {
+        return Err("The process start time is unavailable, so its identity cannot be verified safely.".to_string());
+    }
     if pid <= 4 || pid == std::process::id() {
         return Err("Windows protected processes cannot be ended from ORIN.".to_string());
     }
