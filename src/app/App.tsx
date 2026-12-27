@@ -2,10 +2,10 @@ import {useCallback,useEffect,useMemo,useRef,useState} from "react";
 import type {ReactNode} from "react";
 import {Activity,Cpu,RefreshCw,Search,ShieldCheck,SquareActivity,Monitor,Database,Wifi,Thermometer,Layers,MemoryStick,HardDrive} from "lucide-react";
 import {Area,AreaChart,CartesianGrid,ResponsiveContainer,Tooltip,XAxis,YAxis} from "recharts";
-import {getDashboardData,getProcessList,getSystemDetails} from "../services/system";
-import type {DashboardData,ProcessInfo,SystemDetails} from "../types/system";
+import {getDashboardData,getProcessList,getSystemDetails,getIntelligenceFeed} from "../services/system";
+import type {DashboardData,ProcessInfo,SystemDetails,IntelligenceFeed} from "../types/system";
 
-type Page="overview"|"processes"|"details";
+type Page="overview"|"processes"|"insights"|"details";
 type Point={time:string;cpu:number;memory:number};
 const SAMPLE_MS=1000,PROCESS_SAMPLE_MS=2000,HISTORY_LIMIT=60;
 const bytes=(n:number)=>{if(!Number.isFinite(n)||n<0)return "—";const u=["B","KB","MB","GB","TB","PB"];let i=0,v=n;while(v>=1024&&i<u.length-1){v/=1024;i++;}return v.toFixed(i?1:0)+" "+u[i];};
@@ -14,10 +14,10 @@ const metric=(v:DashboardData["snapshot"]["cpu_usage_percent"])=>v.status==="ava
 const clock=(value:number)=>value?new Date(value*1000).toLocaleTimeString([],{hour:"2-digit",minute:"2-digit",second:"2-digit"}):"—";
 
 export default function App(){
- const [page,setPage]=useState<Page>("overview"),[data,setData]=useState<DashboardData|null>(null),[processList,setProcessList]=useState<ProcessInfo[]>([]),[details,setDetails]=useState<SystemDetails|null>(null);
+ const [page,setPage]=useState<Page>("overview"),[data,setData]=useState<DashboardData|null>(null),[processList,setProcessList]=useState<ProcessInfo[]>([]),[details,setDetails]=useState<SystemDetails|null>(null),[intelligence,setIntelligence]=useState<IntelligenceFeed|null>(null);
  const [history,setHistory]=useState<Point[]>([]),[query,setQuery]=useState(""),[loading,setLoading]=useState(true),[processLoading,setProcessLoading]=useState(false),[detailsLoading,setDetailsLoading]=useState(false);
- const [error,setError]=useState<string|null>(null),[detailsError,setDetailsError]=useState<string|null>(null),[updated,setUpdated]=useState<Date|null>(null),[cpuReady,setCpuReady]=useState(false),[processCpuReady,setProcessCpuReady]=useState(false);
- const inFlight=useRef(false),processInFlight=useRef(false),detailsInFlight=useRef(false),hasBaseline=useRef(false),processSamples=useRef(0);
+ const [error,setError]=useState<string|null>(null),[detailsError,setDetailsError]=useState<string|null>(null),[intelligenceError,setIntelligenceError]=useState<string|null>(null),[updated,setUpdated]=useState<Date|null>(null),[cpuReady,setCpuReady]=useState(false),[processCpuReady,setProcessCpuReady]=useState(false);
+ const inFlight=useRef(false),processInFlight=useRef(false),detailsInFlight=useRef(false),intelligenceInFlight=useRef(false),hasBaseline=useRef(false),processSamples=useRef(0);
  const refresh=useCallback(async()=>{
   if(inFlight.current||document.visibilityState!=="visible")return;
   inFlight.current=true;
@@ -28,32 +28,36 @@ export default function App(){
   finally{setLoading(false);inFlight.current=false;}
  },[]);
  const refreshProcessList=useCallback(async()=>{if(processInFlight.current||document.visibilityState!=="visible")return;processInFlight.current=true;setProcessLoading(true);try{const next=await getProcessList();setProcessList(next);processSamples.current+=1;if(processSamples.current>=2)setProcessCpuReady(true);setError(null);}catch(e){setError(e instanceof Error?e.message:"Unable to collect process list.");}finally{setProcessLoading(false);processInFlight.current=false;}},[]);
+ const refreshIntelligence=useCallback(async()=>{if(intelligenceInFlight.current)return;intelligenceInFlight.current=true;try{setIntelligence(await getIntelligenceFeed());setIntelligenceError(null);}catch(e){setIntelligenceError(e instanceof Error?e.message:"Unable to read the local event timeline.");}finally{intelligenceInFlight.current=false;}},[]);
  const refreshDetails=useCallback(async()=>{if(detailsInFlight.current)return;detailsInFlight.current=true;setDetailsLoading(true);setDetailsError(null);try{setDetails(await getSystemDetails());}catch(e){setDetailsError(e instanceof Error?e.message:"Unable to read hardware inventory.");}finally{setDetailsLoading(false);detailsInFlight.current=false;}},[]);
  useEffect(()=>{if(page!=="overview")return;void refresh();const id=window.setInterval(()=>void refresh(),SAMPLE_MS);const onVisible=()=>{if(document.visibilityState==="visible")void refresh();};document.addEventListener("visibilitychange",onVisible);return()=>{window.clearInterval(id);document.removeEventListener("visibilitychange",onVisible);};},[page,refresh]);
  useEffect(()=>{if(page==="details"&&!details&&!detailsLoading)void refreshDetails();},[page,details,detailsLoading,refreshDetails]);
+ useEffect(()=>{if(page!=="insights")return;void refreshIntelligence();const id=window.setInterval(()=>void refreshIntelligence(),5000);return()=>window.clearInterval(id);},[page,refreshIntelligence]);
  useEffect(()=>{if(page!=="processes")return;void refreshProcessList();const id=window.setInterval(()=>{if(document.visibilityState==="visible")void refreshProcessList();},PROCESS_SAMPLE_MS);return()=>window.clearInterval(id);},[page,refreshProcessList]);
- const processes=useMemo(()=>processList.filter(p=>p.name.toLowerCase().includes(query.toLowerCase())),[processList,query]);
+ const processes=useMemo(()=>{const filtered=processList.filter(p=>p.name.toLowerCase().includes(query.toLowerCase()));const depth=(p:ProcessInfo)=>{let level=0,parent=p.parent_pid,seen=new Set<number>();while(parent!==null&&level<8&&!seen.has(parent)){seen.add(parent);const ancestor=processList.find(x=>x.pid===parent);if(!ancestor)break;level++;parent=ancestor.parent_pid;}return level;};return filtered.sort((left,right)=>depth(left)-depth(right)||left.name.localeCompare(right.name));},[processList,query]);
  const snapshot=data?.snapshot,processCount=processList.length>0?processList.length:null,cpu=snapshot&&cpuReady?metric(snapshot.cpu_usage_percent):null,memory=snapshot?metric(snapshot.memory_usage_percent):null;
- const title=page==="overview"?"System overview":page==="processes"?"Process activity":"System details";
- const subtitle=page==="overview"?"A live reading of what your machine is doing.":page==="processes"?"Inspect running workloads and their resource footprint.":"A hardware-level inventory collected directly from Windows.";
+ const title=page==="overview"?"System overview":page==="processes"?"Process activity":page==="insights"?"System intelligence":"System details";
+ const subtitle=page==="overview"?"A live reading of what your machine is doing.":page==="processes"?"See how running workloads relate to one another.":page==="insights"?"A clearer story of what changed, and what may be connected.":"A hardware-level inventory collected directly from Windows.";
  return <main className="orin-shell"><aside className="rail">
   <div className="identity"><div className="identity-mark"><img src="/favicon.png" alt=""/></div><span>ORIN</span></div><div className="rail-rule"/>
   <div className="rail-caption">WORKSPACE</div>
   <button className={"rail-link "+(page==="overview"?"selected":"")} onClick={()=>setPage("overview")}><SquareActivity/><span>Overview</span><i/></button>
   <button className={"rail-link "+(page==="processes"?"selected":"")} onClick={()=>setPage("processes")}><Cpu/><span>Processes</span><i/></button>
+  <button className={"rail-link "+(page==="insights"?"selected":"")} onClick={()=>setPage("insights")}><Activity/><span>Insights</span><i/></button>
   <button className={"rail-link "+(page==="details"?"selected":"")} onClick={()=>setPage("details")}><Layers/><span>Details</span><i/></button>
-  <div className="rail-bottom"><div className="rail-caption">VERSION 0.2.0</div><div className="rail-status"><span/> LOCAL SESSION</div></div>
+  <div className="rail-bottom"><div className="rail-caption">VERSION 0.3.0</div><div className="rail-status"><span/> LOCAL SESSION</div></div>
  </aside><section className="workspace">
   <header className="masthead"><div><div className="overline"><span>PERSONAL SYSTEM INTELLIGENCE</span><b> / </b> WINDOWS</div><h1>{title}<span className="title-period">.</span></h1><p className="intro">{subtitle}</p></div>
-   <div className="mast-actions"><div className="live-state"><span className="live-dot"/>{error?"COLLECTOR ISSUE":"LIVE"}<small>{updated?updated.toLocaleTimeString():"—"}</small></div><button className="icon-button" onClick={()=>page==="details"?void refreshDetails():page==="processes"?void refreshProcessList():void refresh()} aria-label="Refresh"><RefreshCw size={15}/></button></div>
+   <div className="mast-actions"><div className="live-state"><span className="live-dot"/>{error?"COLLECTOR ISSUE":"LIVE"}<small>{updated?updated.toLocaleTimeString():"—"}</small></div><button className="icon-button" onClick={()=>page==="details"?void refreshDetails():page==="processes"?void refreshProcessList():page==="insights"?void refreshIntelligence():void refresh()} aria-label="Refresh"><RefreshCw size={15}/></button></div>
   </header>
   {error&&page!=="details"&&<div className="notice"><ShieldCheck size={16}/><span>{error}</span></div>}
   <div className="page-stage" key={page}>
    {page==="overview"&&<Overview snapshot={snapshot} processCount={processCount} cpu={cpu} memory={memory} history={history} loading={loading}/>}
    {page==="processes"&&<Processes processes={processes} count={processList.length} loading={processLoading} query={query} setQuery={setQuery} cpuReady={processCpuReady}/>}
+   {page==="insights"&&<Insights data={intelligence} loading={!intelligence&&!intelligenceError} error={intelligenceError} onRefresh={()=>void refreshIntelligence()}/>}
    {page==="details"&&<Details data={details} loading={detailsLoading} error={detailsError} onRefresh={()=>void refreshDetails()}/>}
   </div>
-  <footer className="page-foot"><span>ORIN / SYSTEM INTELLIGENCE / 0.2.0</span><span>OBSERVE <i>—</i> UNDERSTAND</span></footer>
+  <footer className="page-foot"><span>ORIN / SYSTEM INTELLIGENCE / 0.3.0</span><span>OBSERVE <i>—</i> UNDERSTAND</span></footer>
  </section></main>;
 }
 
@@ -72,10 +76,24 @@ function Overview({snapshot,processCount,cpu,memory,history,loading}:{snapshot:D
 function Processes({processes,count,loading,query,setQuery,cpuReady}:{processes:ProcessInfo[];count:number;loading:boolean;query:string;setQuery:(s:string)=>void;cpuReady:boolean}){
  return <><div className="section-heading page-section-heading"><div><span className="section-index">B / 01</span><h2>Running processes</h2></div><span className="section-meta">LIVE PROCESS SNAPSHOT</span></div><section className="process-panel">
   <div className="process-toolbar"><div><b>PROCESS ACTIVITY</b><span>{count} DETECTED</span></div><label className="process-search"><Search size={14}/><input value={query} onChange={e=>setQuery(e.target.value)} placeholder="Filter processes"/></label></div>
-  <div className="process-table-wrap"><table className="process-table"><thead><tr><th>PROCESS</th><th>PID</th><th>CPU</th><th>MEMORY</th><th>START TIME</th></tr></thead><tbody>
-   {processes.length?processes.map(p=><tr key={p.pid+"-"+p.started_at_epoch_seconds}><td><span className="process-glyph">{p.name.slice(0,1).toUpperCase()||"?"}</span><b className="process-name">{p.name||"Unknown process"}</b></td><td className="numeric">{p.pid}</td><td className="numeric cpu-number">{cpuReady?p.cpu_usage_percent.toFixed(1):"—"}{cpuReady&&<small>%</small>}</td><td className="numeric">{bytes(p.memory_bytes)}</td><td className="numeric time-number">{clock(p.started_at_epoch_seconds)}</td></tr>):<tr><td colSpan={5} className="table-empty">{loading?"READING PROCESS TABLE":"NO MATCHING PROCESSES"}</td></tr>}
+  <div className="process-table-wrap"><table className="process-table"><thead><tr><th>PROCESS / HIERARCHY</th><th>PID</th><th>PARENT</th><th>CPU</th><th>MEMORY</th><th>START TIME</th></tr></thead><tbody>
+   {processes.length?processes.map(p=>{let depth=0,parent=p.parent_pid,seen=new Set<number>();while(parent!==null&&depth<8&&!seen.has(parent)){seen.add(parent);const ancestor=processes.find(x=>x.pid===parent);if(!ancestor)break;depth++;parent=ancestor.parent_pid;}return <tr key={p.pid+"-"+p.started_at_epoch_seconds}><td style={{paddingLeft:(14+depth*15)+"px"}}><span className="process-glyph">{p.name.slice(0,1).toUpperCase()||"?"}</span><b className="process-name">{p.name||"Unknown process"}</b></td><td className="numeric">{p.pid}</td><td className="numeric parent-number">{p.parent_pid??"—"}</td><td className="numeric cpu-number">{cpuReady?p.cpu_usage_percent.toFixed(1):"—"}{cpuReady&&<small>%</small>}</td><td className="numeric">{bytes(p.memory_bytes)}</td><td className="numeric time-number">{clock(p.started_at_epoch_seconds)}</td></tr>}):<tr><td colSpan={6} className="table-empty">{loading?"READING PROCESS TABLE":"NO MATCHING PROCESSES"}</td></tr>}
   </tbody></table></div><div className="process-foot"><span>SHOWING {processes.length} OF {count}</span><span>CPU NORMALIZED TO TOTAL LOGICAL PROCESSOR CAPACITY</span></div>
  </section></>;
+}
+function Insights({data,loading,error,onRefresh}:{data:IntelligenceFeed|null;loading:boolean;error:string|null;onRefresh:()=>void}){
+ return <><div className="insight-intro"><div><span className="section-index">D / 01</span><h2>Your system's recent story</h2><p>ORIN keeps a local record of notable changes. It looks for timing patterns, not unquestionable causes.</p></div><button className="outline-action" onClick={onRefresh}>REFRESH STORY</button></div>
+  {error&&<div className="notice"><ShieldCheck size={16}/><span>{error}</span></div>}
+  <div className="insight-grid">
+   <section className="insight-panel"><div className="insight-panel-head"><div><span className="section-index">01 / HISTORY</span><h3>What happened</h3></div><span>{data?.events.length??0} EVENTS</span></div>
+    {loading?<div className="insight-empty">GATHERING YOUR SYSTEM'S STORY…</div>:data?.events.length?<div className="event-list">{data.events.map(event=><article className="event-item" key={event.id}><span className={"event-marker "+event.severity}/><div className="event-copy"><div><b>{event.title}</b><time>{new Date(event.occurred_at).toLocaleString()}</time></div><p>{event.detail}</p></div></article>)}</div>:<div className="insight-empty"><b>Nothing unusual has happened yet.</b><span>As ORIN observes your system, meaningful changes will appear here. Process start and stop events are collected while the Processes page is active.</span></div>}
+   </section>
+   <section className="insight-panel"><div className="insight-panel-head"><div><span className="section-index">02 / CONNECTIONS</span><h3>What may be connected</h3></div><span>{data?.correlations.length??0} PATTERNS</span></div>
+    {data?.correlations.length?<div className="correlation-list">{data.correlations.map(item=><article className="correlation-item" key={item.id}><div className="correlation-title"><b>{item.title}</b><span className={"confidence "+item.confidence}>{item.confidence} confidence</span></div><p>{item.explanation}</p><ul>{item.evidence.map((line,i)=><li key={i}>{line}</li>)}</ul></article>)}</div>:<div className="insight-empty"><b>No clear connection to report.</b><span>When a process appears shortly before a CPU spike, ORIN will show the timing as a possible relationship — never as proof of causation.</span></div>}
+   </section>
+  </div>
+  <div className="insight-footnote">LOCAL ONLY · EVENT HISTORY IS STORED ON THIS DEVICE · CORRELATIONS ARE HEURISTIC, NOT DIAGNOSES</div>
+ </>;
 }
 function Details({data,loading,error,onRefresh}:{data:SystemDetails|null;loading:boolean;error:string|null;onRefresh:()=>void}){
  if(loading&&!data)return <div className="details-loading"><div className="loading-mark"/><b>READING HARDWARE INVENTORY</b><span>Querying CPU, memory, storage, network and available sensors.</span></div>;
