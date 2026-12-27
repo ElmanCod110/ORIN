@@ -32,3 +32,16 @@ The per-logical-processor readings in the hardware inventory remain sysinfo-prov
 6. Repeat after sleep/resume and after a long pause; the first valid counter pair after a reset must be treated as a new baseline.
 
 Automated tests cover arithmetic, first-sample behavior, zero elapsed time, counter rollback, impossible deltas, idle/full-load boundaries, and rapid load changes. They do not replace runtime validation on physical Windows hardware.
+
+## Process CPU evidence
+
+Process CPU samples are normalized by the number of logical processors because sysinfo's per-process CPU percentage can exceed 100% on multicore machines. Invalid, non-finite, negative, or out-of-range readings are unavailable and are not persisted as zero.
+
+While the Processes page is visible, ORIN also samples system CPU telemetry so the system and process observations overlap in time. Only the eight highest valid process readings at or above 1% of total machine capacity are retained per complete process snapshot, together with the actual process sampling interval and PID/start-time identity. Process evidence is bounded to the latest 20,000 rows.
+
+A CPU-pressure correlation is emitted only when a recent process sample overlaps the five-second window before a sustained system CPU-pressure episode. Confidence is an evidence rubric, not a probability:
+- High: at least 35% total-machine CPU contribution, sample no more than 2 seconds old, and interval no longer than 3 seconds.
+- Moderate: at least 20% contribution, sample no more than 3 seconds old, and interval no longer than 5 seconds.
+- Low: at least 5% contribution and sample no more than 5 seconds old.
+
+The explanation explicitly states that measurable CPU contribution is not proof of causation. If no qualifying process sample exists, ORIN reports insufficient evidence rather than inventing a process association.

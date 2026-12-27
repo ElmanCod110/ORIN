@@ -116,3 +116,28 @@ mod tests {
         assert!(snapshot.message.is_some());
     }
 }
+
+#[cfg(test)]
+mod sampling_tests {
+    use super::ProcessSamplingState;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn process_sampling_interval_uses_monotonic_time() {
+        let start = Instant::now();
+        let mut sampling = ProcessSamplingState::default();
+        assert_eq!(sampling.record_complete_sample(start), None);
+        assert_eq!(
+            sampling.record_complete_sample(start + Duration::from_millis(2100)),
+            Some(2100)
+        );
+    }
+
+    #[test]
+    fn zero_elapsed_process_sample_is_unavailable() {
+        let now = Instant::now();
+        let mut sampling = ProcessSamplingState::default();
+        sampling.record_complete_sample(now);
+        assert_eq!(sampling.record_complete_sample(now), None);
+    }
+}

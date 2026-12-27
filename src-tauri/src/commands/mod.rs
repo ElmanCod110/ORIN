@@ -6,7 +6,6 @@ use crate::{
     platform::windows,
     AppState,
 };
-use chrono::Utc;
 use rusqlite::Connection;
 use serde::Serialize;
 use tauri::State;
