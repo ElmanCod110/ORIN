@@ -1,5 +1,5 @@
 use crate::{
-    domain::{metrics::SystemSnapshot, process::ProcessInfo},
+    domain::{metrics::SystemSnapshot, process::{ProcessInfo, ProcessSnapshot}},
     platform::windows,
     AppState,
 };
@@ -189,17 +189,17 @@ pub fn get_dashboard_data(state: State<'_, AppState>) -> Result<DashboardData, S
 }
 
 #[tauri::command]
-pub fn get_process_list(state: State<'_, AppState>) -> Result<Vec<ProcessInfo>, String> {
+pub fn get_process_list(state: State<'_, AppState>) -> Result<ProcessSnapshot, String> {
     let mut system = windows::lock_system(&state)?;
-    let processes = windows::collect_all_processes(&mut system);
+    let snapshot = windows::collect_all_processes(&mut system);
     drop(system);
     let database = state
         .database
         .lock()
         .map_err(|_| "Intelligence database is unavailable".to_string())?;
-    crate::storage::record_process_snapshot(&database, &Utc::now().to_rfc3339(), &processes)
+    crate::storage::record_process_snapshot(&database, &Utc::now().to_rfc3339(), &snapshot)
         .map_err(|error| format!("Unable to record process activity: {error}"))?;
-    Ok(processes)
+    Ok(snapshot)
 }
 
 #[tauri::command]

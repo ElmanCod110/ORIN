@@ -100,33 +100,19 @@ pub fn record_snapshot(
 pub fn record_process_snapshot(
     connection: &Connection,
     observed_at: &str,
-    processes: &[crate::domain::process::ProcessInfo],
-) -> Result<()> {
+    snapshot: &crate::domain::process::ProcessSnapshot,
+) -> Result<bool> {
+    // A partial enumeration is evidence of uncertainty, not evidence that missing processes exited.
+    if !snapshot.is_complete() {
+        return Ok(false);
+    }
+
     let tx = connection.unchecked_transaction()?;
     let initialized: bool = tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM collector_state WHERE key='process_snapshot_initialized')",
         [],
         |row| row.get(0),
     )?;
-    for process in processes {
-        let exists: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM active_processes WHERE pid=?1 AND started_at=?2)",
-            params![process.pid, process.started_at_epoch_seconds],
-            |row| row.get(0),
-        )?;
-        if initialized && !exists {
-            tx.execute(
-                "INSERT INTO intelligence_events(occurred_at,kind,title,detail,process_pid,process_started_at,severity) VALUES (?1,'process_started',?2,?3,?4,?5,'info')",
-                params![
-                    observed_at,
-                    format!("{} started", process.name),
-                    format!("{} (PID {}) appeared in the process snapshot.", process.name, process.pid),
-                    process.pid,
-                    process.started_at_epoch_seconds
-                ],
-            )?;
-        }
-    }
     let mut statement = tx.prepare("SELECT pid, started_at, name FROM active_processes")?;
     let previous = statement
         .query_map([], |row| {
@@ -138,26 +124,63 @@ pub fn record_process_snapshot(
         })?
         .collect::<Result<Vec<_>>>()?;
     drop(statement);
-    for (pid, started_at, name) in previous {
-        if initialized
-            && !processes
-                .iter()
-                .any(|p| p.pid == pid && p.started_at_epoch_seconds == started_at)
+
+    for process in &snapshot.processes {
+        let same_identity = previous.iter().any(|(pid, started_at, _)| {
+            *pid == process.pid && *started_at == process.started_at_epoch_seconds
+        });
+        if same_identity || !initialized {
+            continue;
+        }
+
+        if let Some((_, old_started_at, old_name)) =
+            previous.iter().find(|(pid, _, _)| *pid == process.pid)
         {
+            tx.execute(
+                "INSERT INTO intelligence_events(occurred_at,kind,title,detail,process_pid,process_started_at,severity) VALUES (?1,'process_pid_reused',?2,?3,?4,?5,'info')",
+                params![
+                    observed_at,
+                    format!("Process identity changed for PID {}", process.pid),
+                    format!(
+                        "PID {} previously belonged to {} (start time {}). It now belongs to {} (start time {}). The old and new processes are treated as different identities.",
+                        process.pid, old_name, old_started_at, process.name, process.started_at_epoch_seconds
+                    ),
+                    process.pid,
+                    process.started_at_epoch_seconds
+                ],
+            )?;
+        } else {
+            tx.execute(
+                "INSERT INTO intelligence_events(occurred_at,kind,title,detail,process_pid,process_started_at,severity) VALUES (?1,'process_started',?2,?3,?4,?5,'info')",
+                params![
+                    observed_at,
+                    format!("{} started", process.name),
+                    format!("{} (PID {}) appeared in a complete process snapshot.", process.name, process.pid),
+                    process.pid,
+                    process.started_at_epoch_seconds
+                ],
+            )?;
+        }
+    }
+
+    for (pid, started_at, name) in &previous {
+        let current_pid = snapshot.processes.iter().find(|process| process.pid == *pid);
+        if current_pid.is_none() && initialized {
             tx.execute(
                 "INSERT INTO intelligence_events(occurred_at,kind,title,detail,process_pid,process_started_at,severity) VALUES (?1,'process_stopped',?2,?3,?4,?5,'info')",
                 params![
                     observed_at,
                     format!("{} stopped", name),
-                    format!("{} (PID {}) is no longer present in the process snapshot.", name, pid),
+                    format!("{} (PID {}) was absent from a complete Windows process snapshot.", name, pid),
                     pid,
                     started_at
                 ],
             )?;
         }
     }
+
     tx.execute("DELETE FROM active_processes", [])?;
-    for process in processes {
+    for process in &snapshot.processes {
         tx.execute(
             "INSERT OR REPLACE INTO active_processes(pid,started_at,name,parent_pid) VALUES (?1,?2,?3,?4)",
             params![
@@ -176,13 +199,14 @@ pub fn record_process_snapshot(
         "DELETE FROM intelligence_events WHERE id < (SELECT MAX(id) - 2000 FROM intelligence_events)",
         [],
     )?;
-    tx.commit()
+    tx.commit()?;
+    Ok(true)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::process::ProcessInfo;
+    use crate::domain::process::{ProcessInfo, ProcessSnapshot};
     use tempfile::tempdir;
 
     fn process(pid: u32, name: &str) -> ProcessInfo {
@@ -190,7 +214,7 @@ mod tests {
             pid,
             parent_pid: None,
             name: name.into(),
-            cpu_usage_percent: 0.0,
+            cpu_usage_percent: Some(0.0),
             memory_bytes: 1024,
             started_at_epoch_seconds: 1000 + pid as u64,
         }
@@ -260,7 +284,7 @@ mod tests {
         record_process_snapshot(
             &connection,
             "2026-12-27T10:00:00Z",
-            &[process(10, "shell.exe")],
+            &ProcessSnapshot::complete(vec![process(10, "shell.exe")]),
         )
         .expect("baseline");
         let initial: i64 = connection
@@ -272,7 +296,7 @@ mod tests {
         record_process_snapshot(
             &connection,
             "2026-12-27T10:00:02Z",
-            &[process(10, "shell.exe"), process(11, "editor.exe")],
+            &ProcessSnapshot::complete(vec![process(10, "shell.exe"), process(11, "editor.exe")]),
         )
         .expect("new process");
         let started: i64 = connection

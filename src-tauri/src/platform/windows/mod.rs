@@ -8,7 +8,7 @@ use crate::{
     domain::{
         cpu::{CpuTimes, CpuUsageTracker},
         metrics::{MetricStatus, MetricValue, SystemSnapshot},
-        process::ProcessInfo,
+        process::{ProcessInfo, ProcessSnapshot},
     },
     AppState,
 };
@@ -94,36 +94,123 @@ pub fn collect_snapshot(system: &mut MutexGuard<'_, System>, cpu_tracker: &mut C
     }
 }
 
-pub fn collect_top_processes(
-    system: &mut MutexGuard<'_, System>,
-    limit: usize,
-) -> Vec<ProcessInfo> {
-    let logical_cores = system.cpus().len().max(1) as f32;
-    let mut processes: Vec<ProcessInfo> = system
-        .processes()
-        .iter()
-        .map(|(pid, process)| ProcessInfo {
-            pid: pid.as_u32(),
-            parent_pid: process.parent().map(|parent| parent.as_u32()),
-            name: process.name().to_string_lossy().into_owned(),
-            cpu_usage_percent: normalize_process_cpu(process.cpu_usage(), logical_cores),
-            memory_bytes: process.memory(),
-            started_at_epoch_seconds: process.start_time(),
-        })
-        .collect();
-
-    processes.sort_by(|left, right| right.cpu_usage_percent.total_cmp(&left.cpu_usage_percent));
-    processes.truncate(limit);
-    processes
+#[cfg(target_os = "windows")]
+#[link(name = "psapi")]
+extern "system" {
+    fn EnumProcesses(process_ids: *mut u32, bytes: u32, bytes_returned: *mut u32) -> i32;
 }
 
-pub fn collect_all_processes(system: &mut MutexGuard<'_, System>) -> Vec<ProcessInfo> {
-    system.refresh_processes_specifics(
-        ProcessesToUpdate::All,
-        true,
-        ProcessRefreshKind::nothing().with_cpu().with_memory(),
-    );
-    collect_top_processes(system, usize::MAX)
+#[cfg(target_os = "windows")]
+fn enumerate_process_ids() -> Result<Vec<u32>, String> {
+    let mut buffer = vec![0_u32; 4096];
+    loop {
+        let byte_capacity = u32::try_from(buffer.len() * std::mem::size_of::<u32>())
+            .map_err(|_| "Process enumeration buffer exceeded the Windows API limit".to_string())?;
+        let mut bytes_returned = 0_u32;
+        let succeeded = unsafe {
+            EnumProcesses(buffer.as_mut_ptr(), byte_capacity, &mut bytes_returned)
+        };
+        if succeeded == 0 {
+            return Err("Windows process enumeration failed".to_string());
+        }
+        if bytes_returned % std::mem::size_of::<u32>() as u32 != 0 {
+            return Err("Windows returned an invalid process enumeration size".to_string());
+        }
+        let count = bytes_returned as usize / std::mem::size_of::<u32>();
+        if count < buffer.len() {
+            buffer.truncate(count);
+            buffer.retain(|pid| *pid != 0);
+            buffer.sort_unstable();
+            buffer.dedup();
+            return Ok(buffer);
+        }
+        if buffer.len() >= 1_000_000 {
+            return Err("Windows process enumeration exceeded the safety limit".to_string());
+        }
+        buffer.resize(buffer.len().saturating_mul(2), 0);
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn normalize_process_cpu(raw_percent: f32, logical_cores: usize) -> Option<f32> {
+    if !raw_percent.is_finite() || raw_percent < 0.0 || logical_cores == 0 {
+        return None;
+    }
+    let normalized = raw_percent / logical_cores as f32;
+    if !normalized.is_finite() || normalized < 0.0 || normalized > 100.5 {
+        return None;
+    }
+    Some(normalized.min(100.0))
+}
+
+#[cfg(target_os = "windows")]
+pub fn collect_all_processes(system: &mut MutexGuard<'_, System>) -> ProcessSnapshot {
+    use sysinfo::Pid;
+
+    let mut last_partial = Vec::new();
+    let mut last_error = "Windows process snapshot could not be completed".to_string();
+
+    // Retry once when processes start or exit between enumeration and detail collection.
+    for _attempt in 0..2 {
+        let process_ids = match enumerate_process_ids() {
+            Ok(ids) if !ids.is_empty() => ids,
+            Ok(_) => {
+                last_error = "Windows returned an empty process list".to_string();
+                continue;
+            }
+            Err(error) => {
+                last_error = error;
+                continue;
+            }
+        };
+        let pids: Vec<Pid> = process_ids.iter().copied().map(Pid::from_u32).collect();
+        let updated = system.refresh_processes_specifics(
+            ProcessesToUpdate::Some(&pids),
+            true,
+            ProcessRefreshKind::nothing().with_cpu().with_memory(),
+        );
+        let logical_cores = system.cpus().len().max(
+            std::thread::available_parallelism().map(|count| count.get()).unwrap_or(0)
+        );
+
+        let mut processes: Vec<ProcessInfo> = pids
+            .iter()
+            .filter_map(|pid| {
+                let process = system.process(*pid)?;
+                Some(ProcessInfo {
+                    pid: pid.as_u32(),
+                    parent_pid: process.parent().map(|parent| parent.as_u32()),
+                    name: process.name().to_string_lossy().into_owned(),
+                    cpu_usage_percent: normalize_process_cpu(process.cpu_usage(), logical_cores),
+                    memory_bytes: process.memory(),
+                    started_at_epoch_seconds: process.start_time(),
+                })
+            })
+            .collect();
+
+        processes.sort_by(|left, right| {
+            right.cpu_usage_percent.unwrap_or(-1.0)
+                .total_cmp(&left.cpu_usage_percent.unwrap_or(-1.0))
+        });
+        let resolved = processes.len();
+        last_partial = processes;
+
+        if updated == pids.len() && resolved == pids.len() {
+            return ProcessSnapshot::complete(last_partial);
+        }
+
+        last_error = format!(
+            "Process snapshot was incomplete: Windows enumerated {} processes, sysinfo refreshed {} and resolved {}. Lifecycle events were not updated.",
+            pids.len(), updated, resolved
+        );
+    }
+
+    ProcessSnapshot::incomplete(last_partial, last_error)
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn collect_all_processes(_system: &mut MutexGuard<'_, System>) -> ProcessSnapshot {
+    ProcessSnapshot::failed("Process collection is supported only by the Windows backend")
 }
 
 pub fn collect_system_details(system: &mut MutexGuard<'_, System>, cpu_tracker: &mut CpuUsageTracker) -> SystemDetails {
