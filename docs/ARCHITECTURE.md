@@ -6,7 +6,7 @@
 
 ORIN is a Windows-first desktop system intelligence platform. The 0.1.0 release establishes reliable monitoring, process visibility, adaptive collection, local persistence, and a maintainable desktop application foundation.
 
-Advanced diagnosis, behavioral learning, replay, and automated resource control are intentionally outside the 0.1.0 implementation scope.
+Advanced diagnosis, behavioral learning, replay, and automated resource control remain future work. The 0.3.0 intelligence slice adds local event history, process relationships, and cautious time-based correlation.
 
 ## Technology choices
 
