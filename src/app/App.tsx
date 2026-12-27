@@ -1,9 +1,9 @@
 import {useCallback,useEffect,useMemo,useRef,useState} from "react";
 import type {ReactNode} from "react";
-import {Activity,Cpu,RefreshCw,Search,ShieldCheck,SquareActivity,Monitor,Database,Wifi,Thermometer,Layers,MemoryStick,HardDrive,Sun,Moon} from "lucide-react";
+import {Activity,Cpu,RefreshCw,Search,ShieldCheck,SquareActivity,Monitor,Database,Wifi,Thermometer,Layers,MemoryStick,HardDrive,Sun,Moon,PanelLeftClose,PanelLeftOpen,ChevronRight,X} from "lucide-react";
 import {Area,AreaChart,CartesianGrid,ResponsiveContainer,Tooltip,XAxis,YAxis} from "recharts";
-import {getDashboardData,getProcessList,getSystemDetails,getIntelligenceFeed} from "../services/system";
-import type {DashboardData,ProcessInfo,SystemDetails,IntelligenceFeed} from "../types/system";
+import {getDashboardData,getProcessList,getSystemDetails,getIntelligenceFeed,getResourceInspection,terminateProcess} from "../services/system";
+import type {DashboardData,ProcessInfo,SystemDetails,IntelligenceFeed,ResourceId,ResourceInspection} from "../types/system";
 
 type Page="overview"|"processes"|"insights"|"details";
 type Point={time:string;cpu:number;memory:number};
@@ -19,6 +19,10 @@ export default function App(){
  const [error,setError]=useState<string|null>(null),[detailsError,setDetailsError]=useState<string|null>(null),[intelligenceError,setIntelligenceError]=useState<string|null>(null),[updated,setUpdated]=useState<Date|null>(null),[cpuReady,setCpuReady]=useState(false),[processCpuReady,setProcessCpuReady]=useState(false);
  const [theme,setTheme]=useState(()=>document.documentElement.dataset.theme??"dark");
  useEffect(()=>{document.documentElement.dataset.theme=theme;try{localStorage.setItem("orin-theme",theme);}catch{}},[theme]);
+ const [sidebarCollapsed,setSidebarCollapsed]=useState(false);
+ const [selectedResource,setSelectedResource]=useState<ResourceId|null>(null),[resourceInspection,setResourceInspection]=useState<ResourceInspection|null>(null),[resourceLoading,setResourceLoading]=useState(false),[resourceError,setResourceError]=useState<string|null>(null);
+ const [selectedProcess,setSelectedProcess]=useState<ProcessInfo|null>(null),[drawerOpen,setDrawerOpen]=useState(false),[processActionLoading,setProcessActionLoading]=useState(false),[processActionError,setProcessActionError]=useState<string|null>(null);
+ const resourceRequest=useRef(0);
  const inFlight=useRef(false),processInFlight=useRef(false),detailsInFlight=useRef(false),intelligenceInFlight=useRef(false),hasBaseline=useRef(false),processSamples=useRef(0);
  const refresh=useCallback(async()=>{
   if(inFlight.current||document.visibilityState!=="visible")return;
@@ -32,21 +36,57 @@ export default function App(){
  const refreshProcessList=useCallback(async()=>{if(processInFlight.current||document.visibilityState!=="visible")return;processInFlight.current=true;setProcessLoading(true);try{const next=await getProcessList();setProcessList(next);processSamples.current+=1;if(processSamples.current>=2)setProcessCpuReady(true);setError(null);}catch(e){setError(e instanceof Error?e.message:"Unable to collect process list.");}finally{setProcessLoading(false);processInFlight.current=false;}},[]);
  const refreshIntelligence=useCallback(async()=>{if(intelligenceInFlight.current)return;intelligenceInFlight.current=true;try{setIntelligence(await getIntelligenceFeed());setIntelligenceError(null);}catch(e){setIntelligenceError(e instanceof Error?e.message:"Unable to read the local event timeline.");}finally{intelligenceInFlight.current=false;}},[]);
  const refreshDetails=useCallback(async()=>{if(detailsInFlight.current)return;detailsInFlight.current=true;setDetailsLoading(true);setDetailsError(null);try{setDetails(await getSystemDetails());}catch(e){setDetailsError(e instanceof Error?e.message:"Unable to read hardware inventory.");}finally{setDetailsLoading(false);detailsInFlight.current=false;}},[]);
+ const openResource=useCallback(async(id:ResourceId)=>{
+  const request=++resourceRequest.current;
+  setPage("overview");setSelectedResource(id);setSelectedProcess(null);setProcessActionError(null);
+  setResourceInspection(null);setResourceError(null);setResourceLoading(true);setDrawerOpen(true);
+  try{const result=await getResourceInspection(id);if(request===resourceRequest.current)setResourceInspection(result);}
+  catch(e){if(request===resourceRequest.current)setResourceError(e instanceof Error?e.message:"Unable to inspect this resource.");}
+  finally{if(request===resourceRequest.current)setResourceLoading(false);}
+ },[]);
+ const openProcess=useCallback((process:ProcessInfo)=>{resourceRequest.current+=1;setSelectedProcess(process);setSelectedResource(null);setResourceError(null);setProcessActionError(null);setDrawerOpen(true);},[]);
+ const closeInspector=useCallback(()=>setDrawerOpen(false),[]);
+ const endSelectedProcess=useCallback(async()=>{
+  if(!selectedProcess||processActionLoading)return;
+  const target=selectedProcess;
+  if(!window.confirm("End "+target.name+" (PID "+target.pid+")? This will stop the process and may cause unsaved work to be lost."))return;
+  setProcessActionLoading(true);setProcessActionError(null);
+  try{await terminateProcess(target.pid,target.started_at_epoch_seconds);setDrawerOpen(false);setSelectedProcess(null);await refreshProcessList();}
+  catch(e){setProcessActionError(e instanceof Error?e.message:"Unable to end this process.");}
+  finally{setProcessActionLoading(false);}
+ },[selectedProcess,processActionLoading,refreshProcessList]);
+ useEffect(()=>{if(!drawerOpen)return;const onKey=(event:KeyboardEvent)=>{if(event.key==="Escape")closeInspector();};window.addEventListener("keydown",onKey);return()=>window.removeEventListener("keydown",onKey);},[drawerOpen,closeInspector]);
+ useEffect(()=>{if(!selectedProcess)return;const latest=processList.find(p=>p.pid===selectedProcess.pid&&p.started_at_epoch_seconds===selectedProcess.started_at_epoch_seconds);if(latest)setSelectedProcess(latest);},[processList,selectedProcess]);
  useEffect(()=>{if(page!=="overview")return;void refresh();const id=window.setInterval(()=>void refresh(),SAMPLE_MS);const onVisible=()=>{if(document.visibilityState==="visible")void refresh();};document.addEventListener("visibilitychange",onVisible);return()=>{window.clearInterval(id);document.removeEventListener("visibilitychange",onVisible);};},[page,refresh]);
  useEffect(()=>{if(page==="details"&&!details&&!detailsLoading)void refreshDetails();},[page,details,detailsLoading,refreshDetails]);
  useEffect(()=>{if(page!=="insights")return;void refreshIntelligence();const id=window.setInterval(()=>void refreshIntelligence(),5000);return()=>window.clearInterval(id);},[page,refreshIntelligence]);
  useEffect(()=>{if(page!=="processes")return;void refreshProcessList();const id=window.setInterval(()=>{if(document.visibilityState==="visible")void refreshProcessList();},PROCESS_SAMPLE_MS);return()=>window.clearInterval(id);},[page,refreshProcessList]);
  const processes=useMemo(()=>{const filtered=processList.filter(p=>p.name.toLowerCase().includes(query.toLowerCase()));const depth=(p:ProcessInfo)=>{let level=0,parent=p.parent_pid,seen=new Set<number>();while(parent!==null&&level<8&&!seen.has(parent)){seen.add(parent);const ancestor=processList.find(x=>x.pid===parent);if(!ancestor)break;level++;parent=ancestor.parent_pid;}return level;};return filtered.sort((left,right)=>depth(left)-depth(right)||left.name.localeCompare(right.name));},[processList,query]);
  const snapshot=data?.snapshot,processCount=processList.length>0?processList.length:null,cpu=snapshot&&cpuReady?metric(snapshot.cpu_usage_percent):null,memory=snapshot?metric(snapshot.memory_usage_percent):null;
+ const resourceValues:Record<ResourceId,string>={
+  cpu:cpu===null?"—":cpu.toFixed(1)+"%",
+  memory:memory===null?"—":memory.toFixed(1)+"%",
+  storage:details?details.disks.length+" volumes":"Inspect",
+  network:details?details.networks.length+" interfaces":"Inspect",
+  gpu:details?details.wmi.graphics.length+" adapters":"Inspect"
+ };
  const title=page==="overview"?"System overview":page==="processes"?"Process activity":page==="insights"?"System intelligence":"System details";
  const subtitle=page==="overview"?"A live reading of what your machine is doing.":page==="processes"?"See how running workloads relate to one another.":page==="insights"?"A clearer story of what changed, and what may be connected.":"A hardware-level inventory collected directly from Windows.";
- return <main className="orin-shell"><aside className="rail">
-  <div className="identity"><div className="identity-mark"><img src="/favicon.png" alt=""/></div><span>ORIN</span></div><div className="rail-rule"/>
-  <div className="rail-caption">WORKSPACE</div>
+ return <main className="orin-shell"><aside className={"rail"+(sidebarCollapsed?" collapsed":"")}>
+  <div className="rail-top"><div className="identity"><div className="identity-mark"><img src="/favicon.png" alt=""/></div><span>ORIN</span></div><button className="sidebar-toggle" onClick={()=>setSidebarCollapsed(v=>!v)} aria-label={sidebarCollapsed?"Expand sidebar":"Collapse sidebar"} title={sidebarCollapsed?"Expand sidebar":"Collapse sidebar"}>{sidebarCollapsed?<PanelLeftOpen size={16}/>:<PanelLeftClose size={16}/>}</button></div><div className="rail-rule"/>
+  <button className="rail-search" onClick={()=>setPage("processes")}><Search size={14}/><span>Search processes...</span><kbd>Ctrl K</kbd></button>
+  <div className="rail-caption">MONITOR</div>
   <button className={"rail-link "+(page==="overview"?"selected":"")} onClick={()=>setPage("overview")}><SquareActivity/><span>Overview</span><i/></button>
   <button className={"rail-link "+(page==="processes"?"selected":"")} onClick={()=>setPage("processes")}><Cpu/><span>Processes</span><i/></button>
   <button className={"rail-link "+(page==="insights"?"selected":"")} onClick={()=>setPage("insights")}><Activity/><span>Insights</span><i/></button>
   <button className={"rail-link "+(page==="details"?"selected":"")} onClick={()=>setPage("details")}><Layers/><span>Details</span><i/></button>
+  <div className="rail-resource-group"><div className="rail-caption">RESOURCES</div>
+   <SidebarResource icon={<Cpu/>} label="Processor" value={resourceValues.cpu} selected={selectedResource==="cpu"} onClick={()=>void openResource("cpu")}/>
+   <SidebarResource icon={<MemoryStick/>} label="Memory" value={resourceValues.memory} selected={selectedResource==="memory"} onClick={()=>void openResource("memory")}/>
+   <SidebarResource icon={<HardDrive/>} label="Storage" value={resourceValues.storage} selected={selectedResource==="storage"} onClick={()=>void openResource("storage")}/>
+   <SidebarResource icon={<Wifi/>} label="Network" value={resourceValues.network} selected={selectedResource==="network"} onClick={()=>void openResource("network")}/>
+   <SidebarResource icon={<Monitor/>} label="Graphics" value={resourceValues.gpu} selected={selectedResource==="gpu"} onClick={()=>void openResource("gpu")}/>
+  </div>
   <div className="rail-bottom"><div className="rail-caption">VERSION 0.3.0</div><div className="rail-status"><span/> LOCAL SESSION</div></div>
  </aside><section className="workspace">
   <header className="masthead"><div><div className="overline"><span>PERSONAL SYSTEM INTELLIGENCE</span><b> / </b> WINDOWS</div><h1>{title}<span className="title-period">.</span></h1><p className="intro">{subtitle}</p></div>
@@ -54,18 +94,18 @@ export default function App(){
   </header>
   {error&&page!=="details"&&<div className="notice"><ShieldCheck size={16}/><span>{error}</span></div>}
   <div className="page-stage" key={page}>
-   {page==="overview"&&<Overview snapshot={snapshot} processCount={processCount} cpu={cpu} memory={memory} history={history} loading={loading}/>}
-   {page==="processes"&&<Processes processes={processes} count={processList.length} loading={processLoading} query={query} setQuery={setQuery} cpuReady={processCpuReady}/>}
+   {page==="overview"&&<Overview snapshot={snapshot} processCount={processCount} cpu={cpu} memory={memory} history={history} loading={loading} onOpenResource={openResource}/>} 
+   {page==="processes"&&<Processes processes={processes} count={processList.length} loading={processLoading} query={query} setQuery={setQuery} cpuReady={processCpuReady} onSelectProcess={openProcess}/>} 
    {page==="insights"&&<Insights data={intelligence} loading={!intelligence&&!intelligenceError} error={intelligenceError} onRefresh={()=>void refreshIntelligence()}/>}
    {page==="details"&&<Details data={details} loading={detailsLoading} error={detailsError} onRefresh={()=>void refreshDetails()}/>}
   </div>
   <footer className="page-foot"><span>ORIN / SYSTEM INTELLIGENCE / 0.3.0</span><span>OBSERVE <i>—</i> UNDERSTAND</span></footer>
- </section></main>;
+ </section></main><InspectorDrawer open={drawerOpen} resource={resourceInspection} resourceLoading={resourceLoading} resourceError={resourceError} process={selectedProcess} processCpuReady={processCpuReady} processActionLoading={processActionLoading} processActionError={processActionError} onClose={closeInspector} onRefresh={()=>{if(selectedResource)void openResource(selectedResource);}} onTerminate={()=>void endSelectedProcess()}/>;
 }
 
-function Overview({snapshot,processCount,cpu,memory,history,loading}:{snapshot:DashboardData["snapshot"]|undefined;processCount:number|null;cpu:number|null;memory:number|null;history:Point[];loading:boolean}){
+function Overview({snapshot,processCount,cpu,memory,history,loading,onOpenResource}:{snapshot:DashboardData["snapshot"]|undefined;processCount:number|null;cpu:number|null;memory:number|null;history:Point[];loading:boolean;onOpenResource:(id:ResourceId)=>void}){
  return <>
-  <section className="readings"><Metric label="PROCESSOR" symbol="01" value={cpu===null?"—":cpu.toFixed(1)} unit={cpu===null?"":"%"} note="Total utilization" percent={cpu}/><Metric label="MEMORY" symbol="02" value={memory===null?"—":memory.toFixed(1)} unit={memory===null?"":"%"} note={snapshot?bytes(snapshot.memory_used_bytes)+" USED / "+bytes(snapshot.memory_total_bytes):"Awaiting sample"} percent={memory}/><Metric label="PROCESSES" symbol="03" value={processCount===null?"—":String(processCount)} unit="" note="Last process scan" percent={null}/><Metric label="SAMPLING" symbol="04" value="1.0" unit="s" note="CPU / memory telemetry interval" percent={null}/></section>
+  <section className="readings"><Metric label="PROCESSOR" symbol="01" value={cpu===null?"—":cpu.toFixed(1)} unit={cpu===null?"":"%"} note="Total utilization" percent={cpu} onClick={()=>onOpenResource("cpu")}/><Metric label="MEMORY" symbol="02" value={memory===null?"—":memory.toFixed(1)} unit={memory===null?"":"%"} note={snapshot?bytes(snapshot.memory_used_bytes)+" USED / "+bytes(snapshot.memory_total_bytes):"Awaiting sample"} percent={memory} onClick={()=>onOpenResource("memory")}/><Metric label="PROCESSES" symbol="03" value={processCount===null?"—":String(processCount)} unit="" note="Last process scan" percent={null}/><Metric label="SAMPLING" symbol="04" value="1.0" unit="s" note="CPU / memory telemetry interval" percent={null}/></section>
   <div className="section-heading"><div><span className="section-index">A / 01</span><h2>Performance trace</h2></div><span className="section-meta">1 SECOND INTERVAL <i/> LAST 60 SAMPLES</span></div>
   <section className="trace-panel"><div className="trace-legend"><span><i className="legend-cpu"/> CPU</span><span><i className="legend-memory"/> MEMORY</span><span className="trace-unit">UTILIZATION / %</span></div>
    <div className="trace-chart">{history.length>1?<ResponsiveContainer width="100%" height="100%"><AreaChart data={history} margin={{top:12,right:8,left:-24,bottom:0}}><defs><linearGradient id="orinCpuFill" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor="var(--accent)" stopOpacity={.35}/><stop offset="100%" stopColor="var(--accent)" stopOpacity={0}/></linearGradient><linearGradient id="orinMemoryFill" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor="var(--accent2)" stopOpacity={.25}/><stop offset="100%" stopColor="var(--accent2)" stopOpacity={0}/></linearGradient></defs><CartesianGrid stroke="var(--edge)" strokeDasharray="2 6" vertical={false}/><XAxis dataKey="time" hide/><YAxis domain={[0,100]} tick={{fill:"var(--muted)",fontSize:10}} axisLine={false} tickLine={false}/><Tooltip contentStyle={{background:"var(--bg)",border:"1px solid var(--edge)",borderRadius:10,color:"var(--text)",fontSize:11}}/><Area type="monotone" dataKey="cpu" name="CPU" stroke="var(--accent)" strokeWidth={1.7} fill="url(#orinCpuFill)" isAnimationActive={false} dot={false}/><Area type="monotone" dataKey="memory" name="Memory" stroke="var(--accent2)" strokeWidth={1.5} fill="url(#orinMemoryFill)" isAnimationActive={false} dot={false}/></AreaChart></ResponsiveContainer>:<div className="trace-empty"><Activity size={19}/><b>{loading?"ACQUIRING FIRST SAMPLE":"COLLECTING PERFORMANCE DATA"}</b><span>History builds as measurements arrive.</span></div>}</div>
@@ -75,11 +115,11 @@ function Overview({snapshot,processCount,cpu,memory,history,loading}:{snapshot:D
   <section className="state-strip"><div><span>COLLECTOR</span><b>{snapshot?"OPERATIONAL":"INITIALIZING"}</b></div><div><span>MEMORY CAPACITY</span><b>{snapshot?bytes(snapshot.memory_total_bytes):"—"}</b></div><div><span>RUNNING PROCESSES</span><b>{processCount===null?"OPEN PROCESSES":String(processCount)}</b></div><div><span>DATA MODEL</span><b>SCHEMA 1</b></div></section>
  </>;
 }
-function Processes({processes,count,loading,query,setQuery,cpuReady}:{processes:ProcessInfo[];count:number;loading:boolean;query:string;setQuery:(s:string)=>void;cpuReady:boolean}){
+function Processes({processes,count,loading,query,setQuery,cpuReady,onSelectProcess}:{processes:ProcessInfo[];count:number;loading:boolean;query:string;setQuery:(s:string)=>void;cpuReady:boolean;onSelectProcess:(process:ProcessInfo)=>void}){
  return <><div className="section-heading page-section-heading"><div><span className="section-index">B / 01</span><h2>Running processes</h2></div><span className="section-meta">LIVE PROCESS SNAPSHOT</span></div><section className="process-panel">
   <div className="process-toolbar"><div><b>PROCESS ACTIVITY</b><span>{count} DETECTED</span></div><label className="process-search"><Search size={14}/><input value={query} onChange={e=>setQuery(e.target.value)} placeholder="Filter processes"/></label></div>
   <div className="process-table-wrap"><table className="process-table"><thead><tr><th>PROCESS / HIERARCHY</th><th>PID</th><th>PARENT</th><th>CPU</th><th>MEMORY</th><th>START TIME</th></tr></thead><tbody>
-   {processes.length?processes.map(p=>{let depth=0,parent=p.parent_pid,seen=new Set<number>();while(parent!==null&&depth<8&&!seen.has(parent)){seen.add(parent);const ancestor=processes.find(x=>x.pid===parent);if(!ancestor)break;depth++;parent=ancestor.parent_pid;}return <tr key={p.pid+"-"+p.started_at_epoch_seconds}><td style={{paddingLeft:(14+depth*15)+"px"}}><span className="process-glyph">{p.name.slice(0,1).toUpperCase()||"?"}</span><b className="process-name">{p.name||"Unknown process"}</b></td><td className="numeric">{p.pid}</td><td className="numeric parent-number">{p.parent_pid??"—"}</td><td className="numeric cpu-number">{cpuReady?p.cpu_usage_percent.toFixed(1):"—"}{cpuReady&&<small>%</small>}</td><td className="numeric">{bytes(p.memory_bytes)}</td><td className="numeric time-number">{clock(p.started_at_epoch_seconds)}</td></tr>}):<tr><td colSpan={6} className="table-empty">{loading?"READING PROCESS TABLE":"NO MATCHING PROCESSES"}</td></tr>}
+   {processes.length?processes.map(p=>{let depth=0,parent=p.parent_pid,seen=new Set<number>();while(parent!==null&&depth<8&&!seen.has(parent)){seen.add(parent);const ancestor=processes.find(x=>x.pid===parent);if(!ancestor)break;depth++;parent=ancestor.parent_pid;}return <tr key={p.pid+"-"+p.started_at_epoch_seconds} className="process-row" role="button" tabIndex={0} onClick={()=>onSelectProcess(p)} onKeyDown={e=>{if(e.key==="Enter"||e.key===" "){e.preventDefault();onSelectProcess(p);}}}><td style={{paddingLeft:(14+depth*15)+"px"}}><span className="process-glyph">{p.name.slice(0,1).toUpperCase()||"?"}</span><b className="process-name">{p.name||"Unknown process"}</b></td><td className="numeric">{p.pid}</td><td className="numeric parent-number">{p.parent_pid??"—"}</td><td className="numeric cpu-number">{cpuReady?p.cpu_usage_percent.toFixed(1):"—"}{cpuReady&&<small>%</small>}</td><td className="numeric">{bytes(p.memory_bytes)}</td><td className="numeric time-number">{clock(p.started_at_epoch_seconds)}</td></tr>}):<tr><td colSpan={6} className="table-empty">{loading?"READING PROCESS TABLE":"NO MATCHING PROCESSES"}</td></tr>}
   </tbody></table></div><div className="process-foot"><span>SHOWING {processes.length} OF {count}</span><span>CPU NORMALIZED TO TOTAL LOGICAL PROCESSOR CAPACITY</span></div>
  </section></>;
 }
@@ -121,7 +161,39 @@ function Details({data,loading,error,onRefresh}:{data:SystemDetails|null;loading
   <div className="details-disclaimer">DATA SOURCE: WINDOWS SYSTEM INTERFACES VIA RUST / SYSINFO + WMI. VALUES DEPEND ON WHAT THE OS AND HARDWARE EXPOSE; UNAVAILABLE FIELDS ARE NOT ESTIMATED.</div>
  </>;
 }
-function Metric({label,symbol,value,unit,note,percent}:{label:string;symbol:string;value:string;unit:string;note:string;percent:number|null}){return <article className="reading"><div className="reading-head"><span>{symbol}</span><b>{label}</b></div><div className="reading-value">{value}<small>{unit}</small></div><div className="reading-note">{note}</div><div className="reading-track"><i style={{width:(percent===null?0:Math.max(0,Math.min(100,percent)))+"%"}}/></div></article>;}
+
+function SidebarResource({icon,label,value,selected,onClick}:{icon:ReactNode;label:string;value:string;selected:boolean;onClick:()=>void}){
+ return <button className={"rail-resource"+(selected?" selected":"")} onClick={onClick}><span className="rail-resource-icon">{icon}</span><span className="rail-resource-copy"><span><b>{label}</b><small>{value}</small></span><ChevronRight size={13}/></span></button>;
+}
+function InspectorDrawer({open,resource,resourceLoading,resourceError,process,processCpuReady,processActionLoading,processActionError,onClose,onRefresh,onTerminate}:{open:boolean;resource:ResourceInspection|null;resourceLoading:boolean;resourceError:string|null;process:ProcessInfo|null;processCpuReady:boolean;processActionLoading:boolean;processActionError:string|null;onClose:()=>void;onRefresh:()=>void;onTerminate:()=>void}){
+ const title=process?.name??resource?.title??"Resource details";
+ const subtitle=process?"PROCESS INSPECTOR":"RESOURCE INSPECTOR";
+ return <>
+  <button className={"drawer-backdrop"+(open?" open":"")} onClick={onClose} aria-label="Close details panel" tabIndex={open?0:-1}/>
+  <aside className={"inspector-drawer"+(open?" open":"")} aria-label={title} aria-hidden={!open}>
+   <header className="drawer-head"><div><span className="drawer-eyebrow">{subtitle}</span><h2>{title}</h2></div><button className="icon-button" onClick={onClose} aria-label="Close inspector"><X size={17}/></button></header>
+   <div className="drawer-body">
+    {process&&<><div className="drawer-summary"><span className="drawer-process-mark">{process.name.slice(0,1).toUpperCase()||"?"}</span><div><b>{process.name}</b><small>Process ID {process.pid}</small></div></div>
+     <div className="drawer-metrics"><DrawerMetric label="Process ID" value={String(process.pid)}/><DrawerMetric label="Parent PID" value={process.parent_pid===null?"Unavailable":String(process.parent_pid)}/><DrawerMetric label="CPU usage" value={processCpuReady?process.cpu_usage_percent.toFixed(1)+"%":"Waiting for second sample"}/><DrawerMetric label="Memory" value={bytes(process.memory_bytes)}/><DrawerMetric label="Started" value={clock(process.started_at_epoch_seconds)}/></div>
+     <div className="drawer-note"><b>Process information</b><span>Values come from the current Windows process snapshot. Ending a process is immediate and may cause unsaved work to be lost.</span></div>
+     {processActionError&&<div className="drawer-error">{processActionError}</div>}
+    </>}
+    {!process&&resourceLoading&&<div className="drawer-state"><div className="loading-mark"/><b>Collecting resource details</b><span>Reading the latest information exposed by Windows.</span></div>}
+    {!process&&!resourceLoading&&resourceError&&<div className="drawer-state drawer-state-error"><b>Unable to inspect resource</b><span>{resourceError}</span><button className="outline-action" onClick={onRefresh}>Try again</button></div>}
+    {!process&&!resourceLoading&&!resourceError&&resource&&<>
+     <div className="drawer-summary"><span className="resource-status-dot"/><div><b>{resource.summary}</b><small>Updated {new Date(resource.collected_at).toLocaleTimeString()}</small></div><span className={"drawer-status "+resource.status}>{resource.status}</span></div>
+     <div className="drawer-metrics">{resource.metrics.map((item,i)=><DrawerMetric key={item.label+i} label={item.label} value={item.value} detail={item.detail??undefined}/>)}</div>
+     {resource.items.length>0?<section className="drawer-section"><div className="drawer-section-heading"><h3>Components</h3><span>{resource.items.length}</span></div>{resource.items.map((item,i)=><article className="drawer-item" key={item.title+i}><div><b>{item.title}</b>{item.subtitle&&<small>{item.subtitle}</small>}</div><div className="drawer-item-metrics">{item.metrics.map((m,j)=><div key={m.label+j}><span>{m.label}</span><b>{m.value}</b>{m.detail&&<small>{m.detail}</small>}</div>)}</div></article>)}</section>:<div className="drawer-empty">No component details were returned by the system.</div>}
+     {resource.note&&<div className="drawer-note"><b>Data notes</b><span>{resource.note}</span></div>}
+    </>}
+   </div>
+   <footer className="drawer-foot">{process?<><span>Actions require your confirmation.</span><button className="danger-action" onClick={onTerminate} disabled={processActionLoading}>{processActionLoading?"Ending…":"End process"}</button></>:<><span>On-demand system inspection</span><button className="outline-action" onClick={onRefresh} disabled={resourceLoading}><RefreshCw size={13}/> Refresh</button></>}</footer>
+  </aside>
+ </>;
+}
+function DrawerMetric({label,value,detail}:{label:string;value:string;detail?:string}){return <div className="drawer-metric"><span>{label}</span><b>{value}</b>{detail&&<small>{detail}</small>}</div>;}
+
+function Metric({label,symbol,value,unit,note,percent,onClick}:{label:string;symbol:string;value:string;unit:string;note:string;percent:number|null;onClick?:()=>void}){return <button type="button" className={"reading"+(onClick?" reading-interactive":"")} onClick={onClick} disabled={!onClick} aria-label={onClick?"Inspect "+label.toLowerCase():label}><div className="reading-head"><span>{symbol}</span><b>{label}</b></div><div className="reading-value">{value}<small>{unit}</small></div><div className="reading-note">{note}</div><div className="reading-track"><i style={{width:(percent===null?0:Math.max(0,Math.min(100,percent)))+"%"}}/></div>{onClick&&<span className="reading-hint">Open resource details <ChevronRight size={13}/></span>}</button>;}
 function DetailCard({icon,index,title,children}:{icon:ReactNode;index:string;title:string;children:ReactNode}){return <section className="detail-card"><div className="detail-card-head"><span className="detail-card-icon">{icon}</span><span className="section-index">{index}</span><h3>{title}</h3></div><div className="detail-card-body">{children}</div></section>;}
 function DetailRow({label,value}:{label:string;value:string}){return <div className="detail-row"><span>{label}</span><b>{value}</b></div>;}
 function EmptyInfo({text}:{text:string}){return <div className="empty-info">{text}</div>;}

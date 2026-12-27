@@ -30,7 +30,9 @@ pub fn run() {
             commands::get_dashboard_data,
             commands::get_process_list,
             commands::get_system_details,
-            commands::get_intelligence_feed
+            commands::get_intelligence_feed,
+            commands::get_resource_inspection,
+            commands::terminate_process
         ])
         .run(tauri::generate_context!())
         .expect("error while running ORIN");
