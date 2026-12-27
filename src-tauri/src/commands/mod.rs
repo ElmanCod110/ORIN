@@ -7,6 +7,7 @@ use crate::{
     AppState,
 };
 use chrono::Utc;
+use rusqlite::Connection;
 use serde::Serialize;
 use tauri::State;
 
@@ -270,58 +271,122 @@ pub fn get_intelligence_feed(state: State<'_, AppState>) -> Result<IntelligenceF
         .map_err(|error| error.to_string())?;
     drop(statement);
 
-    let mut correlations = Vec::new();
-    let mut pairs = database.prepare(
-        "SELECT started.id, started.occurred_at, started.title, started.detail, started.process_pid, spike.occurred_at, spike.title, (julianday(spike.occurred_at)-julianday(started.occurred_at))*86400.0 AS gap_seconds FROM intelligence_events started JOIN intelligence_events spike ON spike.kind='cpu_spike' AND started.kind='process_started' WHERE gap_seconds BETWEEN 0 AND 30 ORDER BY spike.id DESC LIMIT 12"
-    ).map_err(|error| error.to_string())?;
-    let rows = pairs
+    let correlations = build_correlations(&database)?;
+    Ok(IntelligenceFeed {
+        events,
+        correlations,
+    })
+}
+
+
+fn build_correlations(database: &Connection) -> Result<Vec<CorrelationInsight>, String> {
+    let mut episodes = database
+        .prepare(
+            "SELECT id, occurred_at, title, detail
+             FROM intelligence_events
+             WHERE kind='cpu_pressure'
+             ORDER BY id DESC
+             LIMIT 10",
+        )
+        .map_err(|error| error.to_string())?;
+    let episode_rows = episodes
         .query_map([], |row| {
             Ok((
                 row.get::<_, i64>(0)?,
                 row.get::<_, String>(1)?,
                 row.get::<_, String>(2)?,
                 row.get::<_, String>(3)?,
-                row.get::<_, Option<u32>>(4)?,
-                row.get::<_, String>(5)?,
-                row.get::<_, String>(6)?,
-                row.get::<_, f64>(7)?,
             ))
         })
+        .map_err(|error| error.to_string())?
+        .collect::<Result<Vec<_>, _>>()
         .map_err(|error| error.to_string())?;
-    for row in rows {
-        let (id, started_at, process_title, process_detail, pid, spike_at, spike_title, gap) =
-            row.map_err(|error| error.to_string())?;
-        let seconds = gap.round() as u64;
-        correlations.push(CorrelationInsight {
-            id: format!("process-cpu-{id}"),
-            occurred_at: spike_at.clone(),
-            title: format!(
-                "{} preceded a CPU spike",
-                process_title.trim_end_matches(" started")
-            ),
-            explanation: format!(
-                "{} A CPU spike was recorded about {} seconds later. Timing suggests a possible connection, but does not prove this process caused the increase.",
-                process_detail, seconds
-            ),
-            confidence: if seconds <= 10 {
-                "moderate".into()
+    drop(episodes);
+
+    let mut correlations = Vec::new();
+    for (episode_id, episode_at, episode_title, episode_detail) in episode_rows {
+        let mut samples = database
+            .prepare(
+                "SELECT sample.pid, sample.process_started_at, sample.process_name,
+                        sample.cpu_usage_percent, sample.observed_at,
+                        sample.sample_interval_ms,
+                        (julianday(?1) - julianday(sample.observed_at)) * 86400.0 AS age_seconds
+                 FROM process_telemetry_samples AS sample
+                 JOIN (
+                     SELECT pid, process_started_at, MAX(id) AS latest_id
+                     FROM process_telemetry_samples
+                     WHERE julianday(observed_at)
+                         BETWEEN julianday(?1) - (5.0 / 86400.0) AND julianday(?1)
+                     GROUP BY pid, process_started_at
+                 ) AS latest ON latest.latest_id = sample.id
+                 ORDER BY sample.cpu_usage_percent DESC
+                 LIMIT 3",
+            )
+            .map_err(|error| error.to_string())?;
+        let rows = samples
+            .query_map([&episode_at], |row| {
+                Ok((
+                    row.get::<_, u32>(0)?,
+                    row.get::<_, u64>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, f64>(3)?,
+                    row.get::<_, String>(4)?,
+                    row.get::<_, u64>(5)?,
+                    row.get::<_, f64>(6)?,
+                ))
+            })
+            .map_err(|error| error.to_string())?;
+        let process_samples = rows
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|error| error.to_string())?;
+        drop(samples);
+
+        for (pid, started_at, name, cpu_percent, sampled_at, interval_ms, age_seconds) in
+            process_samples
+        {
+            if !cpu_percent.is_finite() || !(5.0..=100.0).contains(&cpu_percent) {
+                continue;
+            }
+
+            // This is an evidence rubric, not a probability estimate.
+            let confidence = if cpu_percent >= 35.0 && age_seconds <= 2.0 && interval_ms <= 3_000 {
+                "high"
+            } else if cpu_percent >= 20.0 && age_seconds <= 3.0 && interval_ms <= 5_000 {
+                "moderate"
+            } else if age_seconds <= 5.0 {
+                "low"
             } else {
-                "low".into()
-            },
-            evidence: vec![
-                format!(
-                    "Process appeared at {started_at} (PID {}).",
-                    pid.map(|value| value.to_string())
-                        .unwrap_or_else(|| "unknown".into())
+                continue;
+            };
+
+            correlations.push(CorrelationInsight {
+                id: format!("cpu-pressure-{episode_id}-{pid}-{started_at}"),
+                occurred_at: episode_at.clone(),
+                title: format!("{name} was a significant CPU consumer during system pressure"),
+                explanation: format!(
+                    "{name} was measured at {cpu_percent:.1}% of total machine CPU capacity in the latest complete process snapshot before the sustained CPU-pressure episode. This supports a measurable contribution, but does not establish that the process caused the pressure. Kernel work, interrupts, other processes, and sampling-window differences may also contribute. {episode_detail}"
                 ),
-                format!("{} was recorded at {}.", spike_title, spike_at),
-            ],
-        });
+                confidence: confidence.into(),
+                evidence: vec![
+                    format!(
+                        "Process identity: {name}, PID {pid}, start time {started_at}."
+                    ),
+                    format!(
+                        "Measured process CPU: {cpu_percent:.1}% of total machine capacity at {sampled_at}, over a {interval_ms} ms process sampling interval."
+                    ),
+                    format!(
+                        "{episode_title} at {episode_at}; the episode required five consecutive valid system samples at or above 80%."
+                    ),
+                    format!(
+                        "The process sample preceded the episode record by approximately {:.2} seconds.",
+                        age_seconds.max(0.0)
+                    ),
+                ],
+            });
+        }
     }
-    Ok(IntelligenceFeed {
-        events,
-        correlations,
-    })
+
+    Ok(correlations)
 }
 
 #[derive(Debug, Serialize)]
