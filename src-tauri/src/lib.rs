@@ -3,10 +3,10 @@ mod domain;
 mod platform;
 mod storage;
 
+use crate::domain::cpu::CpuUsageTracker;
 use rusqlite::Connection;
 use std::sync::Mutex;
 use sysinfo::System;
-use crate::domain::cpu::CpuUsageTracker;
 use tauri::Manager;
 
 pub struct AppState {

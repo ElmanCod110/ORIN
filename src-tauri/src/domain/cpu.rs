@@ -80,14 +80,18 @@ mod tests {
     #[test]
     fn first_sample_only_establishes_a_baseline() {
         let mut tracker = CpuUsageTracker::default();
-        assert!(tracker.observe(sample(100, 200, 100), Instant::now()).is_none());
+        assert!(tracker
+            .observe(sample(100, 200, 100), Instant::now())
+            .is_none());
     }
 
     #[test]
     fn computes_busy_time_without_dividing_by_logical_processor_count() {
         let mut tracker = CpuUsageTracker::default();
         let start = Instant::now();
-        assert!(tracker.observe(sample(1_000, 2_000, 1_000), start).is_none());
+        assert!(tracker
+            .observe(sample(1_000, 2_000, 1_000), start)
+            .is_none());
         let reading = tracker
             .observe(sample(1_750, 3_000, 1_500), start + Duration::from_secs(1))
             .expect("second sample");

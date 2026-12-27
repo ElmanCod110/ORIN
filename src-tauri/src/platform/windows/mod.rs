@@ -14,17 +14,27 @@ use crate::{
 };
 use chrono::Utc;
 #[derive(Debug, Clone, Copy)]
-enum CpuSourceError { UnsupportedProcessorGroups, ApiFailure }
+enum CpuSourceError {
+    UnsupportedProcessorGroups,
+    ApiFailure,
+}
 
 #[cfg(target_os = "windows")]
 #[repr(C)]
 #[derive(Default)]
-struct FileTime { low: u32, high: u32 }
+struct FileTime {
+    low: u32,
+    high: u32,
+}
 
 #[cfg(target_os = "windows")]
 #[link(name = "kernel32")]
 extern "system" {
-    fn GetSystemTimes(idle: *mut FileTime, kernel: *mut FileTime, user: *mut FileTime) -> i32;
+    fn GetSystemTimes(
+        idle: *mut FileTime,
+        kernel: *mut FileTime,
+        user: *mut FileTime,
+    ) -> i32;
     fn GetActiveProcessorCount(group_number: u16) -> u32;
 }
 
@@ -34,14 +44,28 @@ fn read_system_cpu_times() -> Result<CpuTimes, CpuSourceError> {
     // Above that, it reports the calling processor group, which is not a machine-wide total.
     const ALL_PROCESSOR_GROUPS: u16 = 0xffff;
     let processor_count = unsafe { GetActiveProcessorCount(ALL_PROCESSOR_GROUPS) };
-    if processor_count == 0 { return Err(CpuSourceError::ApiFailure); }
-    if processor_count > 64 { return Err(CpuSourceError::UnsupportedProcessorGroups); }
+    if processor_count == 0 {
+        return Err(CpuSourceError::ApiFailure);
+    }
+    if processor_count > 64 {
+        return Err(CpuSourceError::UnsupportedProcessorGroups);
+    }
 
-    let (mut idle, mut kernel, mut user) = (FileTime::default(), FileTime::default(), FileTime::default());
+    let (mut idle, mut kernel, mut user) = (
+        FileTime::default(),
+        FileTime::default(),
+        FileTime::default(),
+    );
     let succeeded = unsafe { GetSystemTimes(&mut idle, &mut kernel, &mut user) };
-    if succeeded == 0 { return Err(CpuSourceError::ApiFailure); }
+    if succeeded == 0 {
+        return Err(CpuSourceError::ApiFailure);
+    }
     let to_u64 = |time: FileTime| (u64::from(time.high) << 32) | u64::from(time.low);
-    Ok(CpuTimes { idle: to_u64(idle), kernel: to_u64(kernel), user: to_u64(user) })
+    Ok(CpuTimes {
+        idle: to_u64(idle),
+        kernel: to_u64(kernel),
+        user: to_u64(user),
+    })
 }
 
 #[cfg(not(target_os = "windows"))]
@@ -52,14 +76,18 @@ fn read_system_cpu_times() -> Result<CpuTimes, CpuSourceError> {
 fn collect_cpu_metric(tracker: &mut CpuUsageTracker) -> (MetricValue, Option<u64>) {
     match read_system_cpu_times() {
         Ok(times) => match tracker.observe(times, Instant::now()) {
-            Some(reading) => (MetricValue::available(reading.utilization_percent, "%"), Some(reading.interval_ms)),
+            Some(reading) => (
+                MetricValue::available(reading.utilization_percent, "%"),
+                Some(reading.interval_ms),
+            ),
             None => (MetricValue::unavailable("%"), None),
         },
-        Err(CpuSourceError::UnsupportedProcessorGroups) => (MetricValue::unsupported("%"), None),
+        Err(CpuSourceError::UnsupportedProcessorGroups) => {
+            (MetricValue::unsupported("%"), None)
+        }
         Err(CpuSourceError::ApiFailure) => (MetricValue::error("%"), None),
     }
 }
-
 #[cfg(target_os = "windows")]
 use serde::Deserialize;
 use std::{sync::MutexGuard, time::Instant};
@@ -67,7 +95,10 @@ use sysinfo::{Components, Disks, Networks, ProcessRefreshKind, ProcessesToUpdate
 #[cfg(target_os = "windows")]
 use wmi::WMIConnection;
 
-pub fn collect_snapshot(system: &mut MutexGuard<'_, System>, cpu_tracker: &mut CpuUsageTracker) -> SystemSnapshot {
+pub fn collect_snapshot(
+    system: &mut MutexGuard<'_, System>,
+    cpu_tracker: &mut CpuUsageTracker,
+) -> SystemSnapshot {
     system.refresh_memory();
     let (cpu_usage_percent, cpu_sample_interval_ms) = collect_cpu_metric(cpu_tracker);
     let memory_total = system.total_memory();
@@ -97,7 +128,11 @@ pub fn collect_snapshot(system: &mut MutexGuard<'_, System>, cpu_tracker: &mut C
 #[cfg(target_os = "windows")]
 #[link(name = "psapi")]
 extern "system" {
-    fn EnumProcesses(process_ids: *mut u32, bytes: u32, bytes_returned: *mut u32) -> i32;
+    fn EnumProcesses(
+        process_ids: *mut u32,
+        bytes: u32,
+        bytes_returned: *mut u32,
+    ) -> i32;
 }
 
 #[cfg(target_os = "windows")]
@@ -107,9 +142,8 @@ fn enumerate_process_ids() -> Result<Vec<u32>, String> {
         let byte_capacity = u32::try_from(buffer.len() * std::mem::size_of::<u32>())
             .map_err(|_| "Process enumeration buffer exceeded the Windows API limit".to_string())?;
         let mut bytes_returned = 0_u32;
-        let succeeded = unsafe {
-            EnumProcesses(buffer.as_mut_ptr(), byte_capacity, &mut bytes_returned)
-        };
+        let succeeded =
+            unsafe { EnumProcesses(buffer.as_mut_ptr(), byte_capacity, &mut bytes_returned) };
         if succeeded == 0 {
             return Err("Windows process enumeration failed".to_string());
         }
@@ -170,7 +204,9 @@ pub fn collect_all_processes(system: &mut MutexGuard<'_, System>) -> ProcessSnap
             ProcessRefreshKind::nothing().with_cpu().with_memory(),
         );
         let logical_cores = system.cpus().len().max(
-            std::thread::available_parallelism().map(|count| count.get()).unwrap_or(0)
+            std::thread::available_parallelism()
+                .map(|count| count.get())
+                .unwrap_or(0),
         );
 
         let mut processes: Vec<ProcessInfo> = pids
@@ -189,7 +225,9 @@ pub fn collect_all_processes(system: &mut MutexGuard<'_, System>) -> ProcessSnap
             .collect();
 
         processes.sort_by(|left, right| {
-            right.cpu_usage_percent.unwrap_or(-1.0)
+            right
+                .cpu_usage_percent
+                .unwrap_or(-1.0)
                 .total_cmp(&left.cpu_usage_percent.unwrap_or(-1.0))
         });
         let resolved = processes.len();
@@ -201,7 +239,9 @@ pub fn collect_all_processes(system: &mut MutexGuard<'_, System>) -> ProcessSnap
 
         last_error = format!(
             "Process snapshot was incomplete: Windows enumerated {} processes, sysinfo refreshed {} and resolved {}. Lifecycle events were not updated.",
-            pids.len(), updated, resolved
+            pids.len(),
+            updated,
+            resolved
         );
     }
 
@@ -213,7 +253,10 @@ pub fn collect_all_processes(_system: &mut MutexGuard<'_, System>) -> ProcessSna
     ProcessSnapshot::failed("Process collection is supported only by the Windows backend")
 }
 
-pub fn collect_system_details(system: &mut MutexGuard<'_, System>, cpu_tracker: &mut CpuUsageTracker) -> SystemDetails {
+pub fn collect_system_details(
+    system: &mut MutexGuard<'_, System>,
+    cpu_tracker: &mut CpuUsageTracker,
+) -> SystemDetails {
     // Detailed inventory is on-demand; it never runs on the one-second overview timer.
     system.refresh_cpu_all();
     let (cpu_usage, _) = collect_cpu_metric(cpu_tracker);
