@@ -3,8 +3,8 @@ use crate::{
     platform::windows,
     AppState,
 };
-use serde::Serialize;
 use chrono::Utc;
+use serde::Serialize;
 use tauri::State;
 
 #[derive(Debug, Serialize)]
@@ -170,7 +170,10 @@ pub struct MemoryModuleDetails {
 pub fn get_dashboard_data(state: State<'_, AppState>) -> Result<DashboardData, String> {
     let mut system = windows::lock_system(&state)?;
     let snapshot = windows::collect_snapshot(&mut system);
-    let database = state.database.lock().map_err(|_| "Intelligence database is unavailable".to_string())?;
+    let database = state
+        .database
+        .lock()
+        .map_err(|_| "Intelligence database is unavailable".to_string())?;
     crate::storage::record_snapshot(
         &database,
         &snapshot.observed_at,
@@ -179,7 +182,8 @@ pub fn get_dashboard_data(state: State<'_, AppState>) -> Result<DashboardData, S
         snapshot.memory_used_bytes,
         snapshot.memory_usage_percent.value,
         snapshot.process_count as u64,
-    ).map_err(|error| format!("Unable to store system event: {error}"))?;
+    )
+    .map_err(|error| format!("Unable to store system event: {error}"))?;
     Ok(DashboardData { snapshot })
 }
 
@@ -199,7 +203,6 @@ pub fn get_system_details(state: State<'_, AppState>) -> Result<SystemDetails, S
     let mut system = windows::lock_system(&state)?;
     Ok(windows::collect_system_details(&mut system))
 }
-
 
 #[derive(Debug, Serialize)]
 pub struct IntelligenceEvent {
@@ -233,35 +236,46 @@ pub fn get_intelligence_feed(state: State<'_, AppState>) -> Result<IntelligenceF
     let database = state.database.lock().map_err(|_| "Intelligence database is unavailable".to_string())?;
     let mut statement = database.prepare(
         "SELECT id, occurred_at, kind, title, detail, process_pid, severity FROM intelligence_events ORDER BY id DESC LIMIT 100"
-    ).map_err(|error| error.to_string())?;
-    let events = statement.query_map([], |row| Ok(IntelligenceEvent {
-        id: row.get(0)?,
-        occurred_at: row.get(1)?,
-        kind: row.get(2)?,
-        title: row.get(3)?,
-        detail: row.get(4)?,
-        process_pid: row.get(5)?,
-        severity: row.get(6)?,
-    })).map_err(|error| error.to_string())?
-      .collect::<Result<Vec<_>, _>>().map_err(|error| error.to_string())?;
+    )
+    .map_err(|error| error.to_string())?;
+    let events = statement
+        .query_map([], |row| {
+            Ok(IntelligenceEvent {
+                id: row.get(0)?,
+                occurred_at: row.get(1)?,
+                kind: row.get(2)?,
+                title: row.get(3)?,
+                detail: row.get(4)?,
+                process_pid: row.get(5)?,
+                severity: row.get(6)?,
+            })
+        })
+        .map_err(|error| error.to_string())?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| error.to_string())?;
     drop(statement);
 
     let mut correlations = Vec::new();
     let mut pairs = database.prepare(
         "SELECT started.id, started.occurred_at, started.title, started.detail, started.process_pid, spike.occurred_at, spike.title, (julianday(spike.occurred_at)-julianday(started.occurred_at))*86400.0 AS gap_seconds FROM intelligence_events started JOIN intelligence_events spike ON spike.kind='cpu_spike' AND started.kind='process_started' WHERE gap_seconds BETWEEN 0 AND 30 ORDER BY spike.id DESC LIMIT 12"
     ).map_err(|error| error.to_string())?;
-    let rows = pairs.query_map([], |row| Ok((
-        row.get::<_, i64>(0)?,
-        row.get::<_, String>(1)?,
-        row.get::<_, String>(2)?,
-        row.get::<_, String>(3)?,
-        row.get::<_, Option<u32>>(4)?,
-        row.get::<_, String>(5)?,
-        row.get::<_, String>(6)?,
-        row.get::<_, f64>(7)?,
-    ))).map_err(|error| error.to_string())?;
+    let rows = pairs
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, Option<u32>>(4)?,
+                row.get::<_, String>(5)?,
+                row.get::<_, String>(6)?,
+                row.get::<_, f64>(7)?,
+            ))
+        })
+        .map_err(|error| error.to_string())?;
     for row in rows {
-        let (id, started_at, process_title, process_detail, pid, spike_at, spike_title, gap) = row.map_err(|error| error.to_string())?;
+        let (id, started_at, process_title, process_detail, pid, spike_at, spike_title, gap) =
+            row.map_err(|error| error.to_string())?;
         let seconds = gap.round() as u64;
         correlations.push(CorrelationInsight {
             id: format!("process-cpu-{id}"),
@@ -275,5 +289,8 @@ pub fn get_intelligence_feed(state: State<'_, AppState>) -> Result<IntelligenceF
             ],
         });
     }
-    Ok(IntelligenceFeed { events, correlations })
+    Ok(IntelligenceFeed {
+        events,
+        correlations,
+    })
 }
