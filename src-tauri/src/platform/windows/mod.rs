@@ -55,6 +55,7 @@ pub fn collect_top_processes(
         .iter()
         .map(|(pid, process)| ProcessInfo {
             pid: pid.as_u32(),
+            parent_pid: process.parent().map(|parent| parent.as_u32()),
             name: process.name().to_string_lossy().into_owned(),
             cpu_usage_percent: normalize_process_cpu(process.cpu_usage(), logical_cores),
             memory_bytes: process.memory(),
