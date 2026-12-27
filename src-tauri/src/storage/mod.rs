@@ -130,7 +130,19 @@ pub fn record_process_snapshot(connection: &Connection, observed_at: &str, proce
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::process::ProcessInfo;
     use tempfile::tempdir;
+
+    fn process(pid: u32, name: &str) -> ProcessInfo {
+        ProcessInfo {
+            pid,
+            parent_pid: None,
+            name: name.into(),
+            cpu_usage_percent: 0.0,
+            memory_bytes: 1024,
+            started_at_epoch_seconds: 1000 + pid as u64,
+        }
+    }
 
     #[test]
     fn schema_initialization_is_idempotent_and_versioned() {
@@ -141,5 +153,28 @@ mod tests {
         let connection = Connection::open(path).expect("open database");
         let version: i64 = connection.query_row("SELECT MAX(version) FROM schema_migrations", [], |row| row.get(0)).expect("read migration version");
         assert_eq!(version, 2);
+    }
+
+    #[test]
+    fn records_threshold_crossings_once_per_transition() {
+        let connection = Connection::open_in_memory().expect("database");
+        connection.execute_batch(INITIAL_SCHEMA).expect("schema");
+        record_snapshot(&connection, "2026-12-27T10:00:00Z", Some(40.0), 16000, 8000, Some(50.0), 20).expect("baseline");
+        record_snapshot(&connection, "2026-12-27T10:00:01Z", Some(85.0), 16000, 14500, Some(91.0), 20).expect("cross threshold");
+        record_snapshot(&connection, "2026-12-27T10:00:02Z", Some(88.0), 16000, 14600, Some(92.0), 20).expect("remain elevated");
+        let count: i64 = connection.query_row("SELECT COUNT(*) FROM intelligence_events", [], |row| row.get(0)).expect("count events");
+        assert_eq!(count, 2);
+    }
+
+    #[test]
+    fn first_process_scan_is_a_baseline_not_a_flood_of_start_events() {
+        let connection = Connection::open_in_memory().expect("database");
+        connection.execute_batch(INITIAL_SCHEMA).expect("schema");
+        record_process_snapshot(&connection, "2026-12-27T10:00:00Z", &[process(10, "shell.exe")]).expect("baseline");
+        let initial: i64 = connection.query_row("SELECT COUNT(*) FROM intelligence_events", [], |row| row.get(0)).expect("initial count");
+        assert_eq!(initial, 0);
+        record_process_snapshot(&connection, "2026-12-27T10:00:02Z", &[process(10, "shell.exe"), process(11, "editor.exe")]).expect("new process");
+        let started: i64 = connection.query_row("SELECT COUNT(*) FROM intelligence_events WHERE kind='process_started'", [], |row| row.get(0)).expect("start count");
+        assert_eq!(started, 1);
     }
 }
