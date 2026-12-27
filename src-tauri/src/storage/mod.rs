@@ -36,6 +36,16 @@ CREATE TABLE IF NOT EXISTS active_processes (
     parent_pid INTEGER,
     PRIMARY KEY(pid, started_at)
 );
+CREATE TABLE IF NOT EXISTS process_telemetry_samples (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    observed_at TEXT NOT NULL,
+    sample_interval_ms INTEGER NOT NULL,
+    pid INTEGER NOT NULL,
+    process_started_at INTEGER NOT NULL,
+    process_name TEXT NOT NULL,
+    cpu_usage_percent REAL NOT NULL,
+    memory_bytes INTEGER NOT NULL
+);
 INSERT OR IGNORE INTO schema_migrations(version) VALUES (1);
 INSERT OR IGNORE INTO schema_migrations(version) VALUES (2);
 ";
@@ -519,6 +529,29 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM intelligence_events WHERE kind='memory_pressure_resolved'", [], |row| row.get(0))
             .expect("resolved events");
         assert_eq!(resolved, 1);
+    }
+
+    #[test]
+    fn stores_only_valid_process_cpu_evidence_with_a_measured_interval() {
+        let connection = Connection::open_in_memory().expect("database");
+        connection.execute_batch(INITIAL_SCHEMA).expect("schema");
+        let mut active = process(10, "renderer.exe");
+        active.cpu_usage_percent = Some(12.5);
+        let mut unavailable = process(11, "unknown.exe");
+        unavailable.cpu_usage_percent = None;
+        let snapshot = ProcessSnapshot::complete(vec![active, unavailable])
+            .with_sampling("2026-12-27T10:00:02Z".into(), Some(2000));
+        record_process_snapshot(&connection, &snapshot.observed_at, &snapshot)
+            .expect("record process sample");
+
+        let count: i64 = connection
+            .query_row("SELECT COUNT(*) FROM process_telemetry_samples", [], |row| row.get(0))
+            .expect("sample count");
+        let interval: i64 = connection
+            .query_row("SELECT sample_interval_ms FROM process_telemetry_samples LIMIT 1", [], |row| row.get(0))
+            .expect("sample interval");
+        assert_eq!(count, 1);
+        assert_eq!(interval, 2000);
     }
 
     #[test]
