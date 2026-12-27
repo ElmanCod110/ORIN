@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { DashboardData, ProcessInfo, SystemDetails, IntelligenceFeed } from "../types/system";
+import type { DashboardData, ProcessInfo, SystemDetails, IntelligenceFeed, ResourceId, ResourceInspection, TerminatedProcess } from "../types/system";
 
 const isTauri = () => "__TAURI_INTERNALS__" in window;
 
@@ -24,4 +24,14 @@ export async function getProcessList(): Promise<ProcessInfo[]> {
 export async function getIntelligenceFeed(): Promise<IntelligenceFeed> {
   requireDesktop();
   return invoke<IntelligenceFeed>("get_intelligence_feed");
+}
+
+export async function getResourceInspection(resource: ResourceId): Promise<ResourceInspection> {
+  requireDesktop();
+  return invoke<ResourceInspection>("get_resource_inspection", { resource });
+}
+
+export async function terminateProcess(pid: number, startedAtEpochSeconds: number): Promise<TerminatedProcess> {
+  requireDesktop();
+  return invoke<TerminatedProcess>("terminate_process", { pid, startedAtEpochSeconds });
 }

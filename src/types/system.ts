@@ -17,3 +17,18 @@ export interface SystemDetails {
 export interface IntelligenceEvent { id: number; occurred_at: string; kind: string; title: string; detail: string; process_pid: number | null; severity: string }
 export interface CorrelationInsight { id: string; occurred_at: string; title: string; explanation: string; confidence: "low" | "moderate" | "high"; evidence: string[] }
 export interface IntelligenceFeed { events: IntelligenceEvent[]; correlations: CorrelationInsight[] }
+
+export type ResourceId = "cpu" | "memory" | "storage" | "network" | "gpu";
+export interface ResourceMetric { label: string; value: string; detail?: string | null }
+export interface ResourceItem { title: string; subtitle?: string | null; metrics: ResourceMetric[] }
+export interface ResourceInspection {
+ id: ResourceId;
+ title: string;
+ summary: string;
+ collected_at: string;
+ status: "available" | "partial" | "unavailable";
+ metrics: ResourceMetric[];
+ items: ResourceItem[];
+ note?: string | null;
+}
+export interface TerminatedProcess { pid: number; name: string }
