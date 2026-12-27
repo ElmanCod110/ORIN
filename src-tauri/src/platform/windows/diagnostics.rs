@@ -1,18 +1,27 @@
+#[cfg(target_os = "windows")]
 use crate::domain::diagnostics::WindowsDiagnosticEvent;
 use rusqlite::Connection;
+#[cfg(target_os = "windows")]
 use std::time::{Duration, Instant};
 
+#[cfg(target_os = "windows")]
 const COLLECTION_INTERVAL: Duration = Duration::from_secs(120);
+#[cfg(target_os = "windows")]
 const LOOKBACK_MS: u64 = 24 * 60 * 60 * 1000;
+#[cfg(target_os = "windows")]
 const PAGE_SIZE: usize = 100;
+#[cfg(target_os = "windows")]
 const MAX_PAGES_PER_CHANNEL: usize = 5;
 
 #[derive(Debug, Default)]
 pub struct DiagnosticsCollectorState {
+    #[cfg(target_os = "windows")]
     last_attempt: Option<Instant>,
+    #[cfg(target_os = "windows")]
     last_status: String,
 }
 
+#[cfg(target_os = "windows")]
 #[derive(Debug, Default)]
 struct ParsedBatch {
     events: Vec<WindowsDiagnosticEvent>,
@@ -60,12 +69,14 @@ fn collect_channel(connection: &Connection, channel: &str, cursor_key: &str) -> 
     let latest_record_id = read_latest_record_id(channel)?;
     let mut cursor = if latest_record_id < stored_cursor { 0 } else { stored_cursor };
     let mut events = Vec::new();
+    let mut completed_backlog = false;
 
     for _ in 0..MAX_PAGES_PER_CHANNEL {
         let query = build_query(channel, cursor);
         let xml = run_wevtutil_query(channel, &query)?;
         let batch = parse_event_xml(channel, &xml)?;
         if batch.record_count == 0 {
+            completed_backlog = true;
             break;
         }
         if let Some(max_record_id) = batch.max_record_id {
@@ -77,8 +88,12 @@ fn collect_channel(connection: &Connection, channel: &str, cursor_key: &str) -> 
         let count = batch.record_count;
         events.extend(batch.events);
         if count < PAGE_SIZE {
+            completed_backlog = true;
             break;
         }
+    }
+    if completed_backlog {
+        cursor = latest_record_id;
     }
 
     crate::storage::record_windows_diagnostics(connection, channel, &events, cursor)
@@ -237,7 +252,9 @@ fn classify_event(
         let app = data.get("AppName").map(String::as_str).unwrap_or("unknown application");
         ("application_hang", "warning", "Windows reported an application hang",
          format!("Application: {app}. This confirms a reported hang event, not its root cause."))
-    } else if event_id == 1001 && provider_lower.contains("windows error reporting") {
+    } else if event_id == 1001
+        && (provider_lower.contains("windows error reporting")
+            || provider_lower.contains("wer-systemerrorreporting")) {
         let event_name = data.get("EventName").map(String::as_str).unwrap_or("Windows Error Reporting");
         if event_name.eq_ignore_ascii_case("LiveKernelEvent") {
             let code = data.get("P1").map(|value| value.trim()).unwrap_or("");
