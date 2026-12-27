@@ -17,7 +17,7 @@ export interface SystemDetails {
 }
 export interface IntelligenceEvent { id: number; occurred_at: string; kind: string; title: string; detail: string; process_pid: number | null; severity: string }
 export interface CorrelationInsight { id: string; occurred_at: string; title: string; explanation: string; confidence: "low" | "moderate" | "high"; evidence: string[] }
-export interface IntelligenceFeed { events: IntelligenceEvent[]; correlations: CorrelationInsight[] }
+export interface IntelligenceFeed { diagnostics_status: string; events: IntelligenceEvent[]; correlations: CorrelationInsight[] }
 
 export type ResourceId = "cpu" | "memory" | "storage" | "network" | "gpu";
 export interface ResourceMetric { label: string; value: string; detail?: string | null }

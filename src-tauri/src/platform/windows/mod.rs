@@ -1,3 +1,5 @@
+pub mod diagnostics;
+
 use crate::{
     commands::{
         BiosDetails, ComputerDetails, CpuCoreDetails, CpuDetails, DiskDetails, GraphicsDetails,

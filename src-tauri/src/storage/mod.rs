@@ -1,3 +1,4 @@
+use crate::domain::diagnostics::WindowsDiagnosticEvent;
 use rusqlite::{params, Connection, OptionalExtension, Result, Transaction};
 use std::path::Path;
 
@@ -45,6 +46,19 @@ CREATE TABLE IF NOT EXISTS process_telemetry_samples (
     process_name TEXT NOT NULL,
     cpu_usage_percent REAL NOT NULL,
     memory_bytes INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS windows_diagnostic_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    channel TEXT NOT NULL,
+    record_id INTEGER NOT NULL,
+    occurred_at TEXT NOT NULL,
+    provider TEXT NOT NULL,
+    event_id INTEGER NOT NULL,
+    kind TEXT NOT NULL,
+    severity TEXT NOT NULL,
+    summary TEXT NOT NULL,
+    detail TEXT NOT NULL,
+    UNIQUE(channel, record_id)
 );
 INSERT OR IGNORE INTO schema_migrations(version) VALUES (1);
 INSERT OR IGNORE INTO schema_migrations(version) VALUES (2);
@@ -100,6 +114,22 @@ fn apply_migrations(connection: &mut Connection) -> Result<()> {
         tx.execute("INSERT INTO schema_migrations(version) VALUES (4)", [])?;
         tx.commit()?;
     }
+    let current_version: i64 = connection.query_row(
+        "SELECT COALESCE(MAX(version), 0) FROM schema_migrations",
+        [],
+        |row| row.get(0),
+    )?;
+    if current_version < 5 {
+        let tx = connection.transaction()?;
+        tx.execute_batch(
+            "CREATE INDEX IF NOT EXISTS idx_windows_diagnostics_time
+                ON windows_diagnostic_events(occurred_at DESC);
+             CREATE INDEX IF NOT EXISTS idx_windows_diagnostics_kind_time
+                ON windows_diagnostic_events(kind, occurred_at DESC);",
+        )?;
+        tx.execute("INSERT INTO schema_migrations(version) VALUES (5)", [])?;
+        tx.commit()?;
+    }
     Ok(())
 }
 
@@ -107,6 +137,56 @@ const CPU_PRESSURE_THRESHOLD_PERCENT: f64 = 80.0;
 const CPU_PRESSURE_CONFIRMATION_SAMPLES: u32 = 5;
 const MEMORY_PRESSURE_THRESHOLD_PERCENT: f64 = 90.0;
 const MEMORY_PRESSURE_CONFIRMATION_SAMPLES: u32 = 3;
+
+pub fn read_collector_cursor(connection: &Connection, key: &str) -> Result<u64> {
+    let value: Option<String> = connection
+        .query_row(
+            "SELECT value FROM collector_state WHERE key=?1",
+            [key],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(value.and_then(|value| value.parse::<u64>().ok()).unwrap_or(0))
+}
+
+pub fn record_windows_diagnostics(
+    connection: &Connection,
+    channel: &str,
+    events: &[WindowsDiagnosticEvent],
+    cursor: u64,
+) -> Result<()> {
+    let tx = connection.unchecked_transaction()?;
+    for event in events {
+        tx.execute(
+            "INSERT OR IGNORE INTO windows_diagnostic_events(channel,record_id,occurred_at,provider,event_id,kind,severity,summary,detail) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+            params![
+                event.channel,
+                event.record_id,
+                event.occurred_at,
+                event.provider,
+                event.event_id,
+                event.kind,
+                event.severity,
+                event.summary,
+                event.detail
+            ],
+        )?;
+    }
+    let cursor_key = match channel {
+        "System" => "windows_diagnostics_system_cursor",
+        "Application" => "windows_diagnostics_application_cursor",
+        _ => return Err(rusqlite::Error::InvalidParameterName(channel.to_string())),
+    };
+    tx.execute(
+        "INSERT OR REPLACE INTO collector_state(key,value) VALUES (?1,?2)",
+        params![cursor_key, cursor.to_string()],
+    )?;
+    tx.execute(
+        "DELETE FROM windows_diagnostic_events WHERE id < (SELECT MAX(id) - 5000 FROM windows_diagnostic_events)",
+        [],
+    )?;
+    tx.commit()
+}
 
 pub fn record_snapshot(
     connection: &Connection,
@@ -411,7 +491,7 @@ mod tests {
                 row.get(0)
             })
             .expect("read migration version");
-        assert_eq!(version, 4);
+        assert_eq!(version, 5);
     }
 
     #[test]

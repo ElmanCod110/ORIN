@@ -4,6 +4,7 @@ mod platform;
 mod storage;
 
 use crate::domain::{cpu::CpuUsageTracker, process::ProcessSamplingState};
+use crate::platform::windows::diagnostics::DiagnosticsCollectorState;
 use rusqlite::Connection;
 use std::sync::Mutex;
 use sysinfo::System;
@@ -13,6 +14,7 @@ pub struct AppState {
     pub system: Mutex<System>,
     pub cpu: Mutex<CpuUsageTracker>,
     pub process_sampling: Mutex<ProcessSamplingState>,
+    pub diagnostics: Mutex<DiagnosticsCollectorState>,
     pub database: Mutex<Connection>,
 }
 
@@ -27,6 +29,7 @@ pub fn run() {
                 system: Mutex::new(System::new()),
                 cpu: Mutex::new(CpuUsageTracker::default()),
                 process_sampling: Mutex::new(ProcessSamplingState::default()),
+                diagnostics: Mutex::new(DiagnosticsCollectorState::default()),
                 database: Mutex::new(database),
             });
             Ok(())

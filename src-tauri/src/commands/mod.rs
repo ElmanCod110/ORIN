@@ -239,6 +239,7 @@ pub struct CorrelationInsight {
 
 #[derive(Debug, Serialize)]
 pub struct IntelligenceFeed {
+    pub diagnostics_status: String,
     pub events: Vec<IntelligenceEvent>,
     pub correlations: Vec<CorrelationInsight>,
 }
@@ -249,11 +250,17 @@ pub fn get_intelligence_feed(state: State<'_, AppState>) -> Result<IntelligenceF
         .database
         .lock()
         .map_err(|_| "Intelligence database is unavailable".to_string())?;
+    let mut diagnostics_state = state
+        .diagnostics
+        .lock()
+        .map_err(|_| "Windows diagnostics collector is unavailable".to_string())?;
+    let diagnostics_status = windows::diagnostics::collect(&database, &mut diagnostics_state);
+    drop(diagnostics_state);
     let mut statement = database.prepare(
         "SELECT id, occurred_at, kind, title, detail, process_pid, severity FROM intelligence_events ORDER BY id DESC LIMIT 100"
     )
     .map_err(|error| error.to_string())?;
-    let events = statement
+    let mut events = statement
         .query_map([], |row| {
             Ok(IntelligenceEvent {
                 id: row.get(0)?,
@@ -270,8 +277,44 @@ pub fn get_intelligence_feed(state: State<'_, AppState>) -> Result<IntelligenceF
         .map_err(|error| error.to_string())?;
     drop(statement);
 
+    let mut diagnostic_statement = database
+        .prepare(
+            "SELECT id, occurred_at, channel, provider, event_id, kind, severity, summary, detail
+             FROM windows_diagnostic_events
+             ORDER BY id DESC
+             LIMIT 100",
+        )
+        .map_err(|error| error.to_string())?;
+    let diagnostic_rows = diagnostic_statement
+        .query_map([], |row| {
+            Ok(IntelligenceEvent {
+                id: -row.get::<_, i64>(0)?,
+                occurred_at: row.get(1)?,
+                kind: format!("windows_{}", row.get::<_, String>(5)?),
+                title: row.get(7)?,
+                detail: format!(
+                    "{} · {} · Event {}. {}",
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, u32>(4)?,
+                    row.get::<_, String>(8)?
+                ),
+                process_pid: None,
+                severity: row.get(6)?,
+            })
+        })
+        .map_err(|error| error.to_string())?;
+    events.extend(
+        diagnostic_rows
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|error| error.to_string())?,
+    );
+    events.sort_by(|left, right| right.occurred_at.cmp(&left.occurred_at));
+    events.truncate(100);
+
     let correlations = build_correlations(&database)?;
     Ok(IntelligenceFeed {
+        diagnostics_status,
         events,
         correlations,
     })

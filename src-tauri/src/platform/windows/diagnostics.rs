@@ -1,0 +1,265 @@
+use crate::domain::diagnostics::WindowsDiagnosticEvent;
+use rusqlite::Connection;
+use std::time::{Duration, Instant};
+
+const COLLECTION_INTERVAL: Duration = Duration::from_secs(120);
+const LOOKBACK_MS: u64 = 24 * 60 * 60 * 1000;
+const PAGE_SIZE: usize = 100;
+const MAX_PAGES_PER_CHANNEL: usize = 5;
+
+#[derive(Debug, Default)]
+pub struct DiagnosticsCollectorState {
+    last_attempt: Option<Instant>,
+    last_status: String,
+}
+
+#[derive(Debug, Default)]
+struct ParsedBatch {
+    events: Vec<WindowsDiagnosticEvent>,
+    max_record_id: Option<u64>,
+    record_count: usize,
+}
+
+#[cfg(target_os = "windows")]
+pub fn collect(connection: &Connection, state: &mut DiagnosticsCollectorState) -> String {
+    if state.last_attempt.is_some_and(|last| last.elapsed() < COLLECTION_INTERVAL) {
+        return state.last_status.clone();
+    }
+    state.last_attempt = Some(Instant::now());
+    let system = collect_channel(connection, "System", "windows_diagnostics_system_cursor");
+    let application = collect_channel(
+        connection,
+        "Application",
+        "windows_diagnostics_application_cursor",
+    );
+    state.last_status = format!(
+        "Windows diagnostics · System: {} · Application: {}",
+        format_channel_status(system),
+        format_channel_status(application)
+    );
+    state.last_status.clone()
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn collect(_connection: &Connection, _state: &mut DiagnosticsCollectorState) -> String {
+    "Windows Event Log diagnostics are unsupported on this platform.".to_string()
+}
+
+#[cfg(target_os = "windows")]
+fn format_channel_status(result: Result<usize, String>) -> String {
+    match result {
+        Ok(count) => format!("{count} new records"),
+        Err(_) => "unavailable (permission or Event Log error)".to_string(),
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn collect_channel(connection: &Connection, channel: &str, cursor_key: &str) -> Result<usize, String> {
+    let stored_cursor = crate::storage::read_collector_cursor(connection, cursor_key)
+        .map_err(|_| "Unable to read the Windows diagnostics cursor".to_string())?;
+    let latest_record_id = read_latest_record_id(channel)?;
+    let mut cursor = if latest_record_id < stored_cursor { 0 } else { stored_cursor };
+    let mut events = Vec::new();
+
+    for _ in 0..MAX_PAGES_PER_CHANNEL {
+        let query = build_query(channel, cursor);
+        let xml = run_wevtutil_query(channel, &query)?;
+        let batch = parse_event_xml(channel, &xml)?;
+        if batch.record_count == 0 {
+            break;
+        }
+        if let Some(max_record_id) = batch.max_record_id {
+            if max_record_id <= cursor {
+                return Err("Windows Event Log record cursor did not advance".to_string());
+            }
+            cursor = max_record_id;
+        }
+        let count = batch.record_count;
+        events.extend(batch.events);
+        if count < PAGE_SIZE {
+            break;
+        }
+    }
+
+    crate::storage::record_windows_diagnostics(connection, channel, &events, cursor)
+        .map_err(|_| "Unable to persist Windows diagnostic events".to_string())?;
+    Ok(events.len())
+}
+
+#[cfg(target_os = "windows")]
+fn build_query(channel: &str, cursor: u64) -> String {
+    let event_ids = match channel {
+        "System" => "EventID=41 or EventID=109 or EventID=4101 or EventID=1 or EventID=17 or EventID=18 or EventID=19 or EventID=20 or EventID=47 or EventID=7000 or EventID=7001 or EventID=7023 or EventID=7024 or EventID=7031 or EventID=7034",
+        _ => "EventID=1000 or EventID=1001 or EventID=1002",
+    };
+    if cursor == 0 {
+        format!("*[System[({event_ids}) and TimeCreated[timediff(@SystemTime) <= {LOOKBACK_MS}]]]")
+    } else {
+        format!("*[System[({event_ids}) and EventRecordID > {cursor}]]")
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn run_wevtutil_query(channel: &str, query: &str) -> Result<String, String> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let output = std::process::Command::new("wevtutil.exe")
+        .args([
+            "qe",
+            channel,
+            &format!("/q:{query}"),
+            "/f:xml",
+            &format!("/c:{PAGE_SIZE}"),
+            "/rd:false",
+        ])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .map_err(|_| "Windows Event Log utility could not be started".to_string())?;
+    if !output.status.success() {
+        return Err("Windows Event Log query failed".to_string());
+    }
+    let xml = String::from_utf8_lossy(&output.stdout).into_owned();
+    if xml.contains("No events were found") { Ok(String::new()) } else { Ok(xml) }
+}
+
+#[cfg(target_os = "windows")]
+fn read_latest_record_id(channel: &str) -> Result<u64, String> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let output = std::process::Command::new("wevtutil.exe")
+        .args(["qe", channel, "/c:1", "/rd:true", "/f:xml"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .map_err(|_| "Windows Event Log utility could not be started".to_string())?;
+    if !output.status.success() {
+        return Err("Unable to read the latest Windows Event Log record".to_string());
+    }
+    let xml = String::from_utf8_lossy(&output.stdout);
+    if xml.contains("No events were found") || xml.trim().is_empty() { return Ok(0); }
+    let document = roxmltree::Document::parse(&xml)
+        .map_err(|_| "Windows returned invalid Event Log XML".to_string())?;
+    document.descendants()
+        .find(|node| node.has_tag_name("EventRecordID"))
+        .and_then(|node| node.text())
+        .and_then(|value| value.parse::<u64>().ok())
+        .ok_or_else(|| "Latest Windows Event Log record ID was unavailable".to_string())
+}
+
+#[cfg(target_os = "windows")]
+fn parse_event_xml(channel: &str, xml: &str) -> Result<ParsedBatch, String> {
+    if xml.trim().is_empty() { return Ok(ParsedBatch::default()); }
+    let document = roxmltree::Document::parse(xml)
+        .map_err(|_| "Windows returned malformed Event Log XML".to_string())?;
+    let mut batch = ParsedBatch::default();
+
+    for event in document.descendants().filter(|node| node.has_tag_name("Event")) {
+        let system = event.children()
+            .find(|node| node.has_tag_name("System"))
+            .ok_or_else(|| "Event Log record had no System section".to_string())?;
+        let record_id = system.children()
+            .find(|node| node.has_tag_name("EventRecordID"))
+            .and_then(|node| node.text())
+            .and_then(|value| value.parse::<u64>().ok())
+            .ok_or_else(|| "Event Log record had no valid record ID".to_string())?;
+        batch.record_count += 1;
+        batch.max_record_id = Some(batch.max_record_id.map_or(record_id, |current| current.max(record_id)));
+
+        let event_id = system.children()
+            .find(|node| node.has_tag_name("EventID"))
+            .and_then(|node| node.text())
+            .and_then(|value| value.parse::<u32>().ok());
+        let provider = system.children()
+            .find(|node| node.has_tag_name("Provider"))
+            .and_then(|node| node.attribute("Name"))
+            .unwrap_or("Unknown provider");
+        let occurred_at = system.children()
+            .find(|node| node.has_tag_name("TimeCreated"))
+            .and_then(|node| node.attribute("SystemTime"))
+            .unwrap_or("")
+            .to_string();
+        let Some(event_id) = event_id else { continue; };
+
+        let data = event.descendants()
+            .filter(|node| node.has_tag_name("Data"))
+            .filter_map(|node| {
+                let name = node.attribute("Name")?;
+                Some((name.to_string(), node.text().unwrap_or("").trim().to_string()))
+            })
+            .collect::<std::collections::BTreeMap<_, _>>();
+
+        if let Some((kind, severity, summary, detail)) = classify_event(provider, event_id, &data) {
+            batch.events.push(WindowsDiagnosticEvent {
+                channel: channel.to_string(),
+                record_id,
+                occurred_at,
+                provider: provider.to_string(),
+                event_id,
+                kind,
+                severity,
+                summary,
+                detail,
+            });
+        }
+    }
+    Ok(batch)
+}
+
+#[cfg(target_os = "windows")]
+fn classify_event(
+    provider: &str,
+    event_id: u32,
+    data: &std::collections::BTreeMap<String, String>,
+) -> Option<(String, String, String, String)> {
+    let provider_lower = provider.to_ascii_lowercase();
+    let result = if event_id == 4101 && provider_lower.contains("display") {
+        ("display_driver_recovery", "warning", "Windows reported a display driver timeout and recovery",
+         "Event 4101 is relevant evidence for graphics or desktop instability, but does not by itself establish the cause of a black window or visual glitch.".to_string())
+    } else if event_id == 41 && provider_lower.contains("kernel-power") {
+        ("unexpected_shutdown", "critical", "Windows recorded an unexpected shutdown",
+         "Kernel-Power Event 41 indicates that Windows restarted without a clean shutdown. It does not identify the underlying cause.".to_string())
+    } else if event_id == 109 && provider_lower.contains("kernel-power") {
+        ("power_transition", "info", "Windows recorded a power transition",
+         "Kernel-Power Event 109 records a shutdown transition and is retained as supporting context.".to_string())
+    } else if [1, 17, 18, 19, 20, 47].contains(&event_id) && provider_lower.contains("whea") {
+        let severity = if event_id == 18 { "critical" } else { "warning" };
+        let component = data.get("Component").or_else(|| data.get("ErrorType"))
+            .map(String::as_str).unwrap_or("component not reported");
+        ("hardware_error", severity, "Windows Hardware Error Architecture reported a hardware error",
+         format!("WHEA Event {event_id}; reported component: {component}. The event is evidence of a hardware-reported error, not a complete diagnosis."))
+    } else if event_id == 1000 && provider_lower.contains("application error") {
+        let app = data.get("AppName").or_else(|| data.get("FaultingApplicationName"))
+            .map(String::as_str).unwrap_or("unknown application");
+        let module = data.get("ModuleName").or_else(|| data.get("FaultingModuleName"))
+            .map(String::as_str).unwrap_or("unknown module");
+        ("application_crash", "warning", "Windows reported an application crash",
+         format!("Application: {app}; faulting module: {module}. File paths and unrelated event payloads are intentionally not retained."))
+    } else if event_id == 1002 && provider_lower.contains("application hang") {
+        let app = data.get("AppName").map(String::as_str).unwrap_or("unknown application");
+        ("application_hang", "warning", "Windows reported an application hang",
+         format!("Application: {app}. This confirms a reported hang event, not its root cause."))
+    } else if event_id == 1001 && provider_lower.contains("windows error reporting") {
+        let event_name = data.get("EventName").map(String::as_str).unwrap_or("Windows Error Reporting");
+        if event_name.eq_ignore_ascii_case("LiveKernelEvent") {
+            let code = data.get("P1").map(|value| value.trim()).unwrap_or("");
+            let normalized = code.trim_start_matches("0x").trim_start_matches("0X").to_ascii_uppercase();
+            if ["141", "117", "116", "193", "1A1"].contains(&normalized.as_str()) {
+                ("graphics_live_kernel_event", "warning", "Windows reported a graphics-related LiveKernelEvent",
+                 format!("LiveKernelEvent code {normalized} was reported. This is relevant graphics/driver evidence, but it does not prove that the event caused a visible UI failure."))
+            } else {
+                ("windows_error_report", "info", "Windows Error Reporting recorded a LiveKernelEvent",
+                 "The event is retained as diagnostic context; its code was not in ORIN's exact graphics-related allowlist.".to_string())
+            }
+        } else {
+            ("windows_error_report", "info", "Windows Error Reporting recorded an application or system report",
+             format!("Reported event type: {event_name}. Unrelated WER payload fields are not stored."))
+        }
+    } else if [7000, 7001, 7023, 7024, 7031, 7034].contains(&event_id)
+        && provider_lower.contains("service control manager")
+    {
+        ("service_failure", "warning", "Windows reported a service failure",
+         format!("Service Control Manager Event {event_id}. A service failure may be transient and is not automatically treated as a system-wide failure."))
+    } else {
+        return None;
+    };
+    Some((result.0.to_string(), result.1.to_string(), result.2.to_string(), result.3))
+}
