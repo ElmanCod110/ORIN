@@ -192,7 +192,10 @@ pub fn get_process_list(state: State<'_, AppState>) -> Result<Vec<ProcessInfo>, 
     let mut system = windows::lock_system(&state)?;
     let processes = windows::collect_all_processes(&mut system);
     drop(system);
-    let database = state.database.lock().map_err(|_| "Intelligence database is unavailable".to_string())?;
+    let database = state
+        .database
+        .lock()
+        .map_err(|_| "Intelligence database is unavailable".to_string())?;
     crate::storage::record_process_snapshot(&database, &Utc::now().to_rfc3339(), &processes)
         .map_err(|error| format!("Unable to record process activity: {error}"))?;
     Ok(processes)
@@ -233,7 +236,10 @@ pub struct IntelligenceFeed {
 
 #[tauri::command]
 pub fn get_intelligence_feed(state: State<'_, AppState>) -> Result<IntelligenceFeed, String> {
-    let database = state.database.lock().map_err(|_| "Intelligence database is unavailable".to_string())?;
+    let database = state
+        .database
+        .lock()
+        .map_err(|_| "Intelligence database is unavailable".to_string())?;
     let mut statement = database.prepare(
         "SELECT id, occurred_at, kind, title, detail, process_pid, severity FROM intelligence_events ORDER BY id DESC LIMIT 100"
     )
@@ -280,11 +286,25 @@ pub fn get_intelligence_feed(state: State<'_, AppState>) -> Result<IntelligenceF
         correlations.push(CorrelationInsight {
             id: format!("process-cpu-{id}"),
             occurred_at: spike_at,
-            title: format!("{} preceded a CPU spike", process_title.trim_end_matches(" started")),
-            explanation: format!("{} A CPU spike was recorded about {} seconds later. Timing suggests a possible connection, but does not prove this process caused the increase.", process_detail, seconds),
-            confidence: if seconds <= 10 { "moderate".into() } else { "low".into() },
+            title: format!(
+                "{} preceded a CPU spike",
+                process_title.trim_end_matches(" started")
+            ),
+            explanation: format!(
+                "{} A CPU spike was recorded about {} seconds later. Timing suggests a possible connection, but does not prove this process caused the increase.",
+                process_detail, seconds
+            ),
+            confidence: if seconds <= 10 {
+                "moderate".into()
+            } else {
+                "low".into()
+            },
             evidence: vec![
-                format!("Process appeared at {started_at} (PID {}).", pid.map(|value| value.to_string()).unwrap_or_else(|| "unknown".into())),
+                format!(
+                    "Process appeared at {started_at} (PID {}).",
+                    pid.map(|value| value.to_string())
+                        .unwrap_or_else(|| "unknown".into())
+                ),
                 format!("{} was recorded at {}.", spike_title, spike_at),
             ],
         });
