@@ -89,7 +89,7 @@ mod tests {
         let start = Instant::now();
         assert!(tracker.observe(sample(1_000, 2_000, 1_000), start).is_none());
         let reading = tracker
-            .observe(sample(1_500, 3_000, 1_500), start + Duration::from_secs(1))
+            .observe(sample(1_750, 3_000, 1_500), start + Duration::from_secs(1))
             .expect("second sample");
         assert!((reading.utilization_percent - 50.0).abs() < 0.001);
         assert_eq!(reading.interval_ms, 1_000);
@@ -101,7 +101,7 @@ mod tests {
         let mut idle = CpuUsageTracker::default();
         idle.observe(sample(10, 20, 10), start);
         assert_eq!(
-            idle.observe(sample(20, 40, 20), start + Duration::from_secs(1))
+            idle.observe(sample(40, 40, 20), start + Duration::from_secs(1))
                 .unwrap()
                 .utilization_percent,
             0.0
@@ -124,7 +124,7 @@ mod tests {
         tracker.observe(sample(10, 20, 10), now);
         assert!(tracker.observe(sample(11, 22, 11), now).is_none());
         let reading = tracker
-            .observe(sample(12, 24, 12), now + Duration::from_secs(1))
+            .observe(sample(13, 24, 11), now + Duration::from_secs(1))
             .expect("new baseline produces a valid interval");
         assert_eq!(reading.utilization_percent, 0.0);
     }
@@ -164,11 +164,11 @@ mod tests {
         let mut tracker = CpuUsageTracker::default();
         tracker.observe(sample(1_000, 2_000, 1_000), start);
         let high = tracker
-            .observe(sample(1_100, 2_500, 1_500), start + Duration::from_millis(250))
+            .observe(sample(1_100, 2_300, 1_300), start + Duration::from_millis(250))
             .unwrap();
         assert!((high.utilization_percent - 83.333333).abs() < 0.01);
         let idle = tracker
-            .observe(sample(2_100, 3_500, 2_500), start + Duration::from_secs(1))
+            .observe(sample(3_100, 3_300, 2_300), start + Duration::from_secs(1))
             .unwrap();
         assert!((idle.utilization_percent - 0.0).abs() < 0.001);
     }
