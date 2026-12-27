@@ -72,7 +72,7 @@ export default function App(){
  };
  const title=page==="overview"?"System overview":page==="processes"?"Process activity":page==="insights"?"System intelligence":"System details";
  const subtitle=page==="overview"?"A live reading of what your machine is doing.":page==="processes"?"See how running workloads relate to one another.":page==="insights"?"A clearer story of what changed, and what may be connected.":"A hardware-level inventory collected directly from Windows.";
- return <main className="orin-shell"><aside className={"rail"+(sidebarCollapsed?" collapsed":"")}>
+ return <><main className="orin-shell"><aside className={"rail"+(sidebarCollapsed?" collapsed":"")}>
   <div className="rail-top"><div className="identity"><div className="identity-mark"><img src="/favicon.png" alt=""/></div><span>ORIN</span></div><button className="sidebar-toggle" onClick={()=>setSidebarCollapsed(v=>!v)} aria-label={sidebarCollapsed?"Expand sidebar":"Collapse sidebar"} title={sidebarCollapsed?"Expand sidebar":"Collapse sidebar"}>{sidebarCollapsed?<PanelLeftOpen size={16}/>:<PanelLeftClose size={16}/>}</button></div><div className="rail-rule"/>
   <button className="rail-search" onClick={()=>setPage("processes")}><Search size={14}/><span>Search processes...</span><kbd>Ctrl K</kbd></button>
   <div className="rail-caption">MONITOR</div>
@@ -100,7 +100,7 @@ export default function App(){
    {page==="details"&&<Details data={details} loading={detailsLoading} error={detailsError} onRefresh={()=>void refreshDetails()}/>}
   </div>
   <footer className="page-foot"><span>ORIN / SYSTEM INTELLIGENCE / 0.3.0</span><span>OBSERVE <i>—</i> UNDERSTAND</span></footer>
- </section></main><InspectorDrawer open={drawerOpen} resource={resourceInspection} resourceLoading={resourceLoading} resourceError={resourceError} process={selectedProcess} processCpuReady={processCpuReady} processActionLoading={processActionLoading} processActionError={processActionError} onClose={closeInspector} onRefresh={()=>{if(selectedResource)void openResource(selectedResource);}} onTerminate={()=>void endSelectedProcess()}/>;
+ </section></main><InspectorDrawer open={drawerOpen} resource={resourceInspection} resourceLoading={resourceLoading} resourceError={resourceError} process={selectedProcess} processCpuReady={processCpuReady} processActionLoading={processActionLoading} processActionError={processActionError} onClose={closeInspector} onRefresh={()=>{if(selectedResource)void openResource(selectedResource);}} onTerminate={()=>void endSelectedProcess()}/></>;
 }
 
 function Overview({snapshot,processCount,cpu,memory,history,loading,onOpenResource}:{snapshot:DashboardData["snapshot"]|undefined;processCount:number|null;cpu:number|null;memory:number|null;history:Point[];loading:boolean;onOpenResource:(id:ResourceId)=>void}){
