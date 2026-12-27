@@ -40,7 +40,7 @@ pub struct CpuDetails {
     pub logical_processors: usize,
     pub physical_cores: Option<usize>,
     pub frequency_mhz: u64,
-    pub usage_percent: f32,
+    pub usage_percent: Option<f64>,
     pub cores: Vec<CpuCoreDetails>,
 }
 
@@ -169,7 +169,8 @@ pub struct MemoryModuleDetails {
 #[tauri::command]
 pub fn get_dashboard_data(state: State<'_, AppState>) -> Result<DashboardData, String> {
     let mut system = windows::lock_system(&state)?;
-    let snapshot = windows::collect_snapshot(&mut system);
+    let mut cpu_tracker = state.cpu.lock().map_err(|_| "CPU collector is unavailable".to_string())?;
+    let snapshot = windows::collect_snapshot(&mut system, &mut cpu_tracker);
     let database = state
         .database
         .lock()
@@ -204,7 +205,8 @@ pub fn get_process_list(state: State<'_, AppState>) -> Result<Vec<ProcessInfo>, 
 #[tauri::command]
 pub fn get_system_details(state: State<'_, AppState>) -> Result<SystemDetails, String> {
     let mut system = windows::lock_system(&state)?;
-    Ok(windows::collect_system_details(&mut system))
+    let mut cpu_tracker = state.cpu.lock().map_err(|_| "CPU collector is unavailable".to_string())?;
+    Ok(windows::collect_system_details(&mut system, &mut cpu_tracker))
 }
 
 #[derive(Debug, Serialize)]
@@ -396,7 +398,8 @@ pub fn get_resource_inspection(
     state: State<'_, AppState>,
 ) -> Result<ResourceInspection, String> {
     let mut system = windows::lock_system(&state)?;
-    let details = windows::collect_system_details(&mut system);
+    let mut cpu_tracker = state.cpu.lock().map_err(|_| "CPU collector is unavailable".to_string())?;
+    let details = windows::collect_system_details(&mut system, &mut cpu_tracker);
     build_resource_inspection(&resource, details)
 }
 
@@ -436,7 +439,7 @@ fn build_resource_inspection(
                 ),
                 resource_metric(
                     "Current utilization",
-                    format!("{:.1}%", details.cpu.usage_percent),
+                    details.cpu.usage_percent.map_or_else(|| "Unavailable".to_string(), |value| format!("{value:.1}%")),
                 ),
             ];
             let items = details

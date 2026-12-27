@@ -6,22 +6,70 @@ use crate::{
         WmiHardwareDetails,
     },
     domain::{
-        metrics::{MetricStatus, MetricValue, SystemSnapshot},
+        cpu::{CpuTimes, CpuUsageTracker},
+        metrics::{MetricValue, SystemSnapshot},
         process::ProcessInfo,
     },
     AppState,
 };
 use chrono::Utc;
+#[derive(Debug, Clone, Copy)]
+enum CpuSourceError { UnsupportedProcessorGroups, ApiFailure }
+
+#[cfg(target_os = "windows")]
+#[repr(C)]
+#[derive(Default)]
+struct FileTime { low: u32, high: u32 }
+
+#[cfg(target_os = "windows")]
+#[link(name = "kernel32")]
+extern "system" {
+    fn GetSystemTimes(idle: *mut FileTime, kernel: *mut FileTime, user: *mut FileTime) -> i32;
+    fn GetActiveProcessorCount(group_number: u16) -> u32;
+}
+
+#[cfg(target_os = "windows")]
+fn read_system_cpu_times() -> Result<CpuTimes, CpuSourceError> {
+    // GetSystemTimes aggregates all processors only when the machine has at most 64.
+    // Above that, it reports the calling processor group, which is not a machine-wide total.
+    const ALL_PROCESSOR_GROUPS: u16 = 0xffff;
+    let processor_count = unsafe { GetActiveProcessorCount(ALL_PROCESSOR_GROUPS) };
+    if processor_count == 0 { return Err(CpuSourceError::ApiFailure); }
+    if processor_count > 64 { return Err(CpuSourceError::UnsupportedProcessorGroups); }
+
+    let (mut idle, mut kernel, mut user) = (FileTime::default(), FileTime::default(), FileTime::default());
+    let succeeded = unsafe { GetSystemTimes(&mut idle, &mut kernel, &mut user) };
+    if succeeded == 0 { return Err(CpuSourceError::ApiFailure); }
+    let to_u64 = |time: FileTime| (u64::from(time.high) << 32) | u64::from(time.low);
+    Ok(CpuTimes { idle: to_u64(idle), kernel: to_u64(kernel), user: to_u64(user) })
+}
+
+#[cfg(not(target_os = "windows"))]
+fn read_system_cpu_times() -> Result<CpuTimes, CpuSourceError> {
+    Err(CpuSourceError::UnsupportedProcessorGroups)
+}
+
+fn collect_cpu_metric(tracker: &mut CpuUsageTracker) -> (MetricValue, Option<u64>) {
+    match read_system_cpu_times() {
+        Ok(times) => match tracker.observe(times, Instant::now()) {
+            Some(reading) => (MetricValue::available(reading.utilization_percent, "%"), Some(reading.interval_ms)),
+            None => (MetricValue::unavailable("%"), None),
+        },
+        Err(CpuSourceError::UnsupportedProcessorGroups) => (MetricValue::unsupported("%"), None),
+        Err(CpuSourceError::ApiFailure) => (MetricValue::error("%"), None),
+    }
+}
+
 #[cfg(target_os = "windows")]
 use serde::Deserialize;
-use std::sync::MutexGuard;
+use std::{sync::MutexGuard, time::Instant};
 use sysinfo::{Components, Disks, Networks, ProcessRefreshKind, ProcessesToUpdate, System};
 #[cfg(target_os = "windows")]
 use wmi::WMIConnection;
 
-pub fn collect_snapshot(system: &mut MutexGuard<'_, System>) -> SystemSnapshot {
-    system.refresh_cpu_usage();
+pub fn collect_snapshot(system: &mut MutexGuard<'_, System>, cpu_tracker: &mut CpuUsageTracker) -> SystemSnapshot {
     system.refresh_memory();
+    let (cpu_usage_percent, cpu_sample_interval_ms) = collect_cpu_metric(cpu_tracker);
     let memory_total = system.total_memory();
     let memory_used = system.used_memory();
     let memory_usage = if memory_total > 0 {
@@ -37,7 +85,8 @@ pub fn collect_snapshot(system: &mut MutexGuard<'_, System>) -> SystemSnapshot {
     SystemSnapshot {
         schema_version: 1,
         observed_at: Utc::now().to_rfc3339(),
-        cpu_usage_percent: MetricValue::available(system.global_cpu_usage() as f64, "%"),
+        cpu_usage_percent,
+        cpu_sample_interval_ms,
         memory_total_bytes: memory_total,
         memory_used_bytes: memory_used,
         memory_usage_percent: memory_usage,
@@ -77,9 +126,10 @@ pub fn collect_all_processes(system: &mut MutexGuard<'_, System>) -> Vec<Process
     collect_top_processes(system, usize::MAX)
 }
 
-pub fn collect_system_details(system: &mut MutexGuard<'_, System>) -> SystemDetails {
+pub fn collect_system_details(system: &mut MutexGuard<'_, System>, cpu_tracker: &mut CpuUsageTracker) -> SystemDetails {
     // Detailed inventory is on-demand; it never runs on the one-second overview timer.
     system.refresh_cpu_all();
+    let (cpu_usage, _) = collect_cpu_metric(cpu_tracker);
     system.refresh_memory();
 
     let cpus = system.cpus();
@@ -153,7 +203,7 @@ pub fn collect_system_details(system: &mut MutexGuard<'_, System>) -> SystemDeta
             logical_processors: cpus.len(),
             physical_cores: system.physical_core_count(),
             frequency_mhz: first_cpu.map(|cpu| cpu.frequency()).unwrap_or(0),
-            usage_percent: system.global_cpu_usage(),
+            usage_percent: cpu_usage.value,
             cores,
         },
         memory: MemoryDetails {

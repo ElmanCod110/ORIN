@@ -6,10 +6,12 @@ mod storage;
 use rusqlite::Connection;
 use std::sync::Mutex;
 use sysinfo::System;
+use crate::domain::cpu::CpuUsageTracker;
 use tauri::Manager;
 
 pub struct AppState {
     pub system: Mutex<System>,
+    pub cpu: Mutex<CpuUsageTracker>,
     pub database: Mutex<Connection>,
 }
 
@@ -22,6 +24,7 @@ pub fn run() {
                 .map_err(std::io::Error::other)?;
             app.manage(AppState {
                 system: Mutex::new(System::new()),
+                cpu: Mutex::new(CpuUsageTracker::default()),
                 database: Mutex::new(database),
             });
             Ok(())
