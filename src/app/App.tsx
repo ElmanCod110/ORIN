@@ -34,7 +34,7 @@ export default function App(){
  useEffect(()=>{if(page==="details"&&!details&&!detailsLoading)void refreshDetails();},[page,details,detailsLoading,refreshDetails]);
  useEffect(()=>{if(page!=="insights")return;void refreshIntelligence();const id=window.setInterval(()=>void refreshIntelligence(),5000);return()=>window.clearInterval(id);},[page,refreshIntelligence]);
  useEffect(()=>{if(page!=="processes")return;void refreshProcessList();const id=window.setInterval(()=>{if(document.visibilityState==="visible")void refreshProcessList();},PROCESS_SAMPLE_MS);return()=>window.clearInterval(id);},[page,refreshProcessList]);
- const processes=useMemo(()=>processList.filter(p=>p.name.toLowerCase().includes(query.toLowerCase())),[processList,query]);
+ const processes=useMemo(()=>{const filtered=processList.filter(p=>p.name.toLowerCase().includes(query.toLowerCase()));const depth=(p:ProcessInfo)=>{let level=0,parent=p.parent_pid,seen=new Set<number>();while(parent!==null&&level<8&&!seen.has(parent)){seen.add(parent);const ancestor=processList.find(x=>x.pid===parent);if(!ancestor)break;level++;parent=ancestor.parent_pid;}return level;};return filtered.sort((left,right)=>depth(left)-depth(right)||left.name.localeCompare(right.name));},[processList,query]);
  const snapshot=data?.snapshot,processCount=processList.length>0?processList.length:null,cpu=snapshot&&cpuReady?metric(snapshot.cpu_usage_percent):null,memory=snapshot?metric(snapshot.memory_usage_percent):null;
  const title=page==="overview"?"System overview":page==="processes"?"Process activity":page==="insights"?"System intelligence":"System details";
  const subtitle=page==="overview"?"A live reading of what your machine is doing.":page==="processes"?"See how running workloads relate to one another.":page==="insights"?"A clearer story of what changed, and what may be connected.":"A hardware-level inventory collected directly from Windows.";
@@ -48,7 +48,7 @@ export default function App(){
   <div className="rail-bottom"><div className="rail-caption">VERSION 0.3.0</div><div className="rail-status"><span/> LOCAL SESSION</div></div>
  </aside><section className="workspace">
   <header className="masthead"><div><div className="overline"><span>PERSONAL SYSTEM INTELLIGENCE</span><b> / </b> WINDOWS</div><h1>{title}<span className="title-period">.</span></h1><p className="intro">{subtitle}</p></div>
-   <div className="mast-actions"><div className="live-state"><span className="live-dot"/>{error?"COLLECTOR ISSUE":"LIVE"}<small>{updated?updated.toLocaleTimeString():"—"}</small></div><button className="icon-button" onClick={()=>page==="details"?void refreshDetails():page==="processes"?void refreshProcessList():void refresh()} aria-label="Refresh"><RefreshCw size={15}/></button></div>
+   <div className="mast-actions"><div className="live-state"><span className="live-dot"/>{error?"COLLECTOR ISSUE":"LIVE"}<small>{updated?updated.toLocaleTimeString():"—"}</small></div><button className="icon-button" onClick={()=>page==="details"?void refreshDetails():page==="processes"?void refreshProcessList():page==="insights"?void refreshIntelligence():void refresh()} aria-label="Refresh"><RefreshCw size={15}/></button></div>
   </header>
   {error&&page!=="details"&&<div className="notice"><ShieldCheck size={16}/><span>{error}</span></div>}
   <div className="page-stage" key={page}>
