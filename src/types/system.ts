@@ -1,7 +1,7 @@
 export interface MetricValue { value: number | null; unit: string; status: "available" | "unavailable" | "unsupported" | "stale" | "error" }
 export interface SystemSnapshot { schema_version: 1; observed_at: string; cpu_usage_percent: MetricValue; cpu_sample_interval_ms: number | null; memory_total_bytes: number; memory_used_bytes: number; memory_usage_percent: MetricValue; process_count: number }
 export interface ProcessInfo { pid: number; parent_pid: number | null; name: string; cpu_usage_percent: number | null; memory_bytes: number; started_at_epoch_seconds: number }
-export interface ProcessSnapshot { processes: ProcessInfo[]; status: "complete" | "incomplete" | "failed"; message: string | null; lifecycle_safe: boolean }
+export interface ProcessSnapshot { processes: ProcessInfo[]; status: "complete" | "incomplete" | "failed"; message: string | null; lifecycle_safe: boolean; observed_at: string; sample_interval_ms: number | null }
 export interface DashboardData { snapshot: SystemSnapshot }
 export interface CpuCoreInfo { name: string; brand: string; vendor_id: string; frequency_mhz: number; usage_percent: number }
 export interface DiskInfo { name: string; mount_point: string; file_system: string; total_bytes: number; available_bytes: number; removable: boolean }

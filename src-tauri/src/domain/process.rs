@@ -1,4 +1,5 @@
 use serde::Serialize;
+use std::time::Instant;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ProcessInfo {
@@ -24,6 +25,24 @@ pub struct ProcessSnapshot {
     pub status: SnapshotStatus,
     pub message: Option<String>,
     pub lifecycle_safe: bool,
+    pub observed_at: String,
+    pub sample_interval_ms: Option<u64>,
+}
+
+#[derive(Debug, Default)]
+pub struct ProcessSamplingState {
+    previous: Option<Instant>,
+}
+
+impl ProcessSamplingState {
+    pub fn record_complete_sample(&mut self, now: Instant) -> Option<u64> {
+        let previous = self.previous.replace(now)?;
+        let elapsed = now.checked_duration_since(previous)?;
+        if elapsed.is_zero() {
+            return None;
+        }
+        Some(elapsed.as_millis().min(u128::from(u64::MAX)) as u64)
+    }
 }
 
 impl ProcessSnapshot {
@@ -38,6 +57,8 @@ impl ProcessSnapshot {
             status: SnapshotStatus::Complete,
             message,
             lifecycle_safe,
+            observed_at: String::new(),
+            sample_interval_ms: None,
         }
     }
 
@@ -47,6 +68,8 @@ impl ProcessSnapshot {
             status: SnapshotStatus::Incomplete,
             message: Some(message.into()),
             lifecycle_safe: false,
+            observed_at: String::new(),
+            sample_interval_ms: None,
         }
     }
 
@@ -57,6 +80,16 @@ impl ProcessSnapshot {
             message: Some(message.into()),
             lifecycle_safe: false,
         }
+    }
+
+    pub fn is_complete(&self) -> bool {
+        self.status == SnapshotStatus::Complete
+    }
+
+    pub fn with_sampling(mut self, observed_at: String, sample_interval_ms: Option<u64>) -> Self {
+        self.observed_at = observed_at;
+        self.sample_interval_ms = sample_interval_ms;
+        self
     }
 
     pub fn can_reconcile_lifecycle(&self) -> bool {

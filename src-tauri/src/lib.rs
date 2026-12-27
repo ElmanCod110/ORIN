@@ -3,7 +3,7 @@ mod domain;
 mod platform;
 mod storage;
 
-use crate::domain::cpu::CpuUsageTracker;
+use crate::domain::{cpu::CpuUsageTracker, process::ProcessSamplingState};
 use rusqlite::Connection;
 use std::sync::Mutex;
 use sysinfo::System;
@@ -12,6 +12,7 @@ use tauri::Manager;
 pub struct AppState {
     pub system: Mutex<System>,
     pub cpu: Mutex<CpuUsageTracker>,
+    pub process_sampling: Mutex<ProcessSamplingState>,
     pub database: Mutex<Connection>,
 }
 
@@ -25,6 +26,7 @@ pub fn run() {
             app.manage(AppState {
                 system: Mutex::new(System::new()),
                 cpu: Mutex::new(CpuUsageTracker::default()),
+                process_sampling: Mutex::new(ProcessSamplingState::default()),
                 database: Mutex::new(database),
             });
             Ok(())

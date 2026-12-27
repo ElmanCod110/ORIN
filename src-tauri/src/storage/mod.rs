@@ -211,7 +211,7 @@ pub fn record_process_snapshot(
     snapshot: &crate::domain::process::ProcessSnapshot,
 ) -> Result<bool> {
     // A partial enumeration is evidence of uncertainty, not evidence that missing processes exited.
-    if !snapshot.can_reconcile_lifecycle() {
+    if !snapshot.is_complete() {
         return Ok(false);
     }
 

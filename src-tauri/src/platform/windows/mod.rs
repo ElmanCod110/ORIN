@@ -8,7 +8,7 @@ use crate::{
     domain::{
         cpu::{CpuTimes, CpuUsageTracker},
         metrics::{MetricStatus, MetricValue, SystemSnapshot},
-        process::{ProcessInfo, ProcessSnapshot},
+        process::{ProcessInfo, ProcessSamplingState, ProcessSnapshot},
     },
     AppState,
 };
@@ -177,7 +177,10 @@ fn normalize_process_cpu(raw_percent: f32, logical_cores: usize) -> Option<f32> 
 }
 
 #[cfg(target_os = "windows")]
-pub fn collect_all_processes(system: &mut MutexGuard<'_, System>) -> ProcessSnapshot {
+pub fn collect_all_processes(
+    system: &mut MutexGuard<'_, System>,
+    sampling: &mut ProcessSamplingState,
+) -> ProcessSnapshot {
     use sysinfo::Pid;
 
     let mut last_partial = Vec::new();
@@ -233,7 +236,10 @@ pub fn collect_all_processes(system: &mut MutexGuard<'_, System>) -> ProcessSnap
         last_partial = processes;
 
         if updated == pids.len() && resolved == pids.len() {
-            return ProcessSnapshot::complete(last_partial);
+            let observed_at = Utc::now().to_rfc3339();
+            let sample_interval_ms = sampling.record_complete_sample(Instant::now());
+            return ProcessSnapshot::complete(last_partial)
+                .with_sampling(observed_at, sample_interval_ms);
         }
 
         last_error = format!(
@@ -248,7 +254,10 @@ pub fn collect_all_processes(system: &mut MutexGuard<'_, System>) -> ProcessSnap
 }
 
 #[cfg(not(target_os = "windows"))]
-pub fn collect_all_processes(_system: &mut MutexGuard<'_, System>) -> ProcessSnapshot {
+pub fn collect_all_processes(
+    _system: &mut MutexGuard<'_, System>,
+    _sampling: &mut ProcessSamplingState,
+) -> ProcessSnapshot {
     ProcessSnapshot::failed("Process collection is supported only by the Windows backend")
 }
 

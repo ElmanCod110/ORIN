@@ -194,13 +194,17 @@ pub fn get_dashboard_data(state: State<'_, AppState>) -> Result<DashboardData, S
 #[tauri::command]
 pub fn get_process_list(state: State<'_, AppState>) -> Result<ProcessSnapshot, String> {
     let mut system = windows::lock_system(&state)?;
-    let snapshot = windows::collect_all_processes(&mut system);
+    let mut sampling = state
+        .process_sampling
+        .lock()
+        .map_err(|_| "Process sampling state is unavailable".to_string())?;
+    let snapshot = windows::collect_all_processes(&mut system, &mut sampling);
     drop(system);
     let database = state
         .database
         .lock()
         .map_err(|_| "Intelligence database is unavailable".to_string())?;
-    crate::storage::record_process_snapshot(&database, &Utc::now().to_rfc3339(), &snapshot)
+    crate::storage::record_process_snapshot(&database, &snapshot.observed_at, &snapshot)
         .map_err(|error| format!("Unable to record process activity: {error}"))?;
     Ok(snapshot)
 }
