@@ -64,6 +64,32 @@ fn apply_migrations(connection: &mut Connection) -> Result<()> {
         tx.execute("INSERT INTO schema_migrations(version) VALUES (3)", [])?;
         tx.commit()?;
     }
+    let current_version: i64 = connection.query_row(
+        "SELECT COALESCE(MAX(version), 0) FROM schema_migrations",
+        [],
+        |row| row.get(0),
+    )?;
+    if current_version < 4 {
+        let tx = connection.transaction()?;
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS process_telemetry_samples (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                observed_at TEXT NOT NULL,
+                sample_interval_ms INTEGER NOT NULL,
+                pid INTEGER NOT NULL,
+                process_started_at INTEGER NOT NULL,
+                process_name TEXT NOT NULL,
+                cpu_usage_percent REAL NOT NULL,
+                memory_bytes INTEGER NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_process_samples_time_cpu
+                ON process_telemetry_samples(observed_at DESC, cpu_usage_percent DESC);
+            CREATE INDEX IF NOT EXISTS idx_process_samples_identity_time
+                ON process_telemetry_samples(pid, process_started_at, observed_at DESC);",
+        )?;
+        tx.execute("INSERT INTO schema_migrations(version) VALUES (4)", [])?;
+        tx.commit()?;
+    }
     Ok(())
 }
 
@@ -216,91 +242,126 @@ pub fn record_process_snapshot(
     }
 
     let tx = connection.unchecked_transaction()?;
-    let initialized: bool = tx.query_row(
-        "SELECT EXISTS(SELECT 1 FROM collector_state WHERE key='process_snapshot_initialized')",
-        [],
-        |row| row.get(0),
-    )?;
-    let mut statement = tx.prepare("SELECT pid, started_at, name FROM active_processes")?;
-    let previous = statement
-        .query_map([], |row| {
-            Ok((
-                row.get::<_, u32>(0)?,
-                row.get::<_, u64>(1)?,
-                row.get::<_, String>(2)?,
-            ))
-        })?
-        .collect::<Result<Vec<_>>>()?;
-    drop(statement);
+    let lifecycle_safe = snapshot.can_reconcile_lifecycle();
 
-    for process in &snapshot.processes {
-        let same_identity = previous.iter().any(|(pid, started_at, _)| {
-            *pid == process.pid && *started_at == process.started_at_epoch_seconds
-        });
-        if same_identity || !initialized {
-            continue;
+    if lifecycle_safe {
+        let initialized: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM collector_state WHERE key='process_snapshot_initialized')",
+            [],
+            |row| row.get(0),
+        )?;
+        let mut statement = tx.prepare("SELECT pid, started_at, name FROM active_processes")?;
+        let previous = statement
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, u32>(0)?,
+                    row.get::<_, u64>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            })?
+            .collect::<Result<Vec<_>>>()?;
+        drop(statement);
+
+        for process in &snapshot.processes {
+            let same_identity = previous.iter().any(|(pid, started_at, _)| {
+                *pid == process.pid && *started_at == process.started_at_epoch_seconds
+            });
+            if same_identity || !initialized {
+                continue;
+            }
+
+            if let Some((_, old_started_at, old_name)) =
+                previous.iter().find(|(pid, _, _)| *pid == process.pid)
+            {
+                tx.execute(
+                    "INSERT INTO intelligence_events(occurred_at,kind,title,detail,process_pid,process_started_at,severity) VALUES (?1,'process_pid_reused',?2,?3,?4,?5,'info')",
+                    params![
+                        observed_at,
+                        format!("Process identity changed for PID {}", process.pid),
+                        format!(
+                            "PID {} previously belonged to {} (start time {}). It now belongs to {} (start time {}). The old and new processes are treated as different identities.",
+                            process.pid, old_name, old_started_at, process.name, process.started_at_epoch_seconds
+                        ),
+                        process.pid,
+                        process.started_at_epoch_seconds
+                    ],
+                )?;
+            } else {
+                tx.execute(
+                    "INSERT INTO intelligence_events(occurred_at,kind,title,detail,process_pid,process_started_at,severity) VALUES (?1,'process_started',?2,?3,?4,?5,'info')",
+                    params![
+                        observed_at,
+                        format!("{} started", process.name),
+                        format!("{} (PID {}) appeared in a complete process snapshot.", process.name, process.pid),
+                        process.pid,
+                        process.started_at_epoch_seconds
+                    ],
+                )?;
+            }
         }
 
-        if let Some((_, old_started_at, old_name)) =
-            previous.iter().find(|(pid, _, _)| *pid == process.pid)
-        {
+        for (pid, started_at, name) in &previous {
+            let current_pid = snapshot.processes.iter().find(|process| process.pid == *pid);
+            if current_pid.is_none() && initialized {
+                tx.execute(
+                    "INSERT INTO intelligence_events(occurred_at,kind,title,detail,process_pid,process_started_at,severity) VALUES (?1,'process_stopped',?2,?3,?4,?5,'info')",
+                    params![
+                        observed_at,
+                        format!("{} stopped", name),
+                        format!("{} (PID {}) was absent from a complete Windows process snapshot.", name, pid),
+                        pid,
+                        started_at
+                    ],
+                )?;
+            }
+        }
+
+        tx.execute("DELETE FROM active_processes", [])?;
+        for process in &snapshot.processes {
             tx.execute(
-                "INSERT INTO intelligence_events(occurred_at,kind,title,detail,process_pid,process_started_at,severity) VALUES (?1,'process_pid_reused',?2,?3,?4,?5,'info')",
+                "INSERT OR REPLACE INTO active_processes(pid,started_at,name,parent_pid) VALUES (?1,?2,?3,?4)",
                 params![
-                    observed_at,
-                    format!("Process identity changed for PID {}", process.pid),
-                    format!(
-                        "PID {} previously belonged to {} (start time {}). It now belongs to {} (start time {}). The old and new processes are treated as different identities.",
-                        process.pid, old_name, old_started_at, process.name, process.started_at_epoch_seconds
-                    ),
                     process.pid,
-                    process.started_at_epoch_seconds
-                ],
-            )?;
-        } else {
-            tx.execute(
-                "INSERT INTO intelligence_events(occurred_at,kind,title,detail,process_pid,process_started_at,severity) VALUES (?1,'process_started',?2,?3,?4,?5,'info')",
-                params![
-                    observed_at,
-                    format!("{} started", process.name),
-                    format!("{} (PID {}) appeared in a complete process snapshot.", process.name, process.pid),
-                    process.pid,
-                    process.started_at_epoch_seconds
+                    process.started_at_epoch_seconds,
+                    process.name,
+                    process.parent_pid
                 ],
             )?;
         }
-    }
-
-    for (pid, started_at, name) in &previous {
-        let current_pid = snapshot.processes.iter().find(|process| process.pid == *pid);
-        if current_pid.is_none() && initialized {
-            tx.execute(
-                "INSERT INTO intelligence_events(occurred_at,kind,title,detail,process_pid,process_started_at,severity) VALUES (?1,'process_stopped',?2,?3,?4,?5,'info')",
-                params![
-                    observed_at,
-                    format!("{} stopped", name),
-                    format!("{} (PID {}) was absent from a complete Windows process snapshot.", name, pid),
-                    pid,
-                    started_at
-                ],
-            )?;
-        }
-    }
-
-    tx.execute("DELETE FROM active_processes", [])?;
-    for process in &snapshot.processes {
         tx.execute(
-            "INSERT OR REPLACE INTO active_processes(pid,started_at,name,parent_pid) VALUES (?1,?2,?3,?4)",
-            params![
-                process.pid,
-                process.started_at_epoch_seconds,
-                process.name,
-                process.parent_pid
-            ],
+            "INSERT OR REPLACE INTO collector_state(key,value) VALUES ('process_snapshot_initialized','true')",
+            [],
         )?;
     }
+
+    // Keep only useful, valid process CPU observations. Missing/invalid samples are not stored as zero.
+    if let Some(sample_interval_ms) = snapshot.sample_interval_ms {
+        for process in snapshot
+            .processes
+            .iter()
+            .filter(|process| {
+                process.started_at_epoch_seconds > 0
+                    && process.cpu_usage_percent.is_some_and(|usage| usage >= 1.0)
+            })
+            .take(8)
+        {
+            tx.execute(
+                "INSERT INTO process_telemetry_samples(observed_at,sample_interval_ms,pid,process_started_at,process_name,cpu_usage_percent,memory_bytes) VALUES (?1,?2,?3,?4,?5,?6,?7)",
+                params![
+                    observed_at,
+                    sample_interval_ms,
+                    process.pid,
+                    process.started_at_epoch_seconds,
+                    process.name,
+                    process.cpu_usage_percent,
+                    process.memory_bytes
+                ],
+            )?;
+        }
+    }
+
     tx.execute(
-        "INSERT OR REPLACE INTO collector_state(key,value) VALUES ('process_snapshot_initialized','true')",
+        "DELETE FROM process_telemetry_samples WHERE id < (SELECT MAX(id) - 20000 FROM process_telemetry_samples)",
         [],
     )?;
     tx.execute(
@@ -308,7 +369,7 @@ pub fn record_process_snapshot(
         [],
     )?;
     tx.commit()?;
-    Ok(true)
+    Ok(lifecycle_safe)
 }
 
 #[cfg(test)]
@@ -340,7 +401,7 @@ mod tests {
                 row.get(0)
             })
             .expect("read migration version");
-        assert_eq!(version, 3);
+        assert_eq!(version, 4);
     }
 
     #[test]
