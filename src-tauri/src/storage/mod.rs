@@ -28,6 +28,7 @@ CREATE TABLE IF NOT EXISTS intelligence_events (
     severity TEXT NOT NULL DEFAULT 'info'
 );
 CREATE INDEX IF NOT EXISTS idx_intelligence_events_time ON intelligence_events(occurred_at DESC);
+CREATE TABLE IF NOT EXISTS collector_state (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS active_processes (
     pid INTEGER NOT NULL,
     started_at INTEGER NOT NULL,
@@ -75,19 +76,21 @@ pub fn record_snapshot(connection: &Connection, observed_at: &str, cpu: Option<f
             }
         }
     }
-    connection.execute("DELETE FROM telemetry_samples WHERE id NOT IN (SELECT id FROM telemetry_samples ORDER BY id DESC LIMIT 86400)", [])?;
+    connection.execute("DELETE FROM telemetry_samples WHERE id < (SELECT MAX(id) - 86400 FROM telemetry_samples)", [])?;
+    connection.execute("DELETE FROM intelligence_events WHERE id < (SELECT MAX(id) - 2000 FROM intelligence_events)", [])?;
     Ok(())
 }
 
 pub fn record_process_snapshot(connection: &Connection, observed_at: &str, processes: &[crate::domain::process::ProcessInfo]) -> Result<()> {
     let tx = connection.unchecked_transaction()?;
+    let initialized: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM collector_state WHERE key='process_snapshot_initialized')", [], |row| row.get(0))?;
     for process in processes {
         let exists: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM active_processes WHERE pid=?1 AND started_at=?2)",
             params![process.pid, process.started_at_epoch_seconds],
             |row| row.get(0),
         )?;
-        if !exists {
+        if initialized && !exists {
             tx.execute(
                 "INSERT INTO intelligence_events(occurred_at,kind,title,detail,process_pid,process_started_at,severity) VALUES (?1,'process_started',?2,?3,?4,?5,'info')",
                 params![
@@ -105,7 +108,7 @@ pub fn record_process_snapshot(connection: &Connection, observed_at: &str, proce
         .collect::<Result<Vec<_>>>()?;
     drop(statement);
     for (pid, started_at, name) in previous {
-        if !processes.iter().any(|p| p.pid == pid && p.started_at_epoch_seconds == started_at) {
+        if initialized && !processes.iter().any(|p| p.pid == pid && p.started_at_epoch_seconds == started_at) {
             tx.execute(
                 "INSERT INTO intelligence_events(occurred_at,kind,title,detail,process_pid,process_started_at,severity) VALUES (?1,'process_stopped',?2,?3,?4,?5,'info')",
                 params![observed_at, format!("{} stopped", name), format!("{} (PID {}) is no longer present in the process snapshot.", name, pid), pid, started_at],
@@ -119,6 +122,8 @@ pub fn record_process_snapshot(connection: &Connection, observed_at: &str, proce
             params![process.pid, process.started_at_epoch_seconds, process.name, process.parent_pid],
         )?;
     }
+    tx.execute("INSERT OR REPLACE INTO collector_state(key,value) VALUES ('process_snapshot_initialized','true')", [])?;
+    tx.execute("DELETE FROM intelligence_events WHERE id < (SELECT MAX(id) - 2000 FROM intelligence_events)", [])?;
     tx.commit()
 }
 
