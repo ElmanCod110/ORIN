@@ -1,4 +1,4 @@
-use rusqlite::{params, Connection, OptionalExtension, Result};
+use rusqlite::{params, Connection, OptionalExtension, Result, Transaction};
 use std::path::Path;
 
 const INITIAL_SCHEMA: &str = "
@@ -41,12 +41,36 @@ INSERT OR IGNORE INTO schema_migrations(version) VALUES (2);
 ";
 
 pub fn initialize(path: &Path) -> Result<Connection> {
-    let connection = Connection::open(path)?;
+    let mut connection = Connection::open(path)?;
     connection.pragma_update(None, "journal_mode", "WAL")?;
     connection.pragma_update(None, "foreign_keys", "ON")?;
     connection.execute_batch(INITIAL_SCHEMA)?;
+    apply_migrations(&mut connection)?;
     Ok(connection)
 }
+
+fn apply_migrations(connection: &mut Connection) -> Result<()> {
+    let current_version: i64 = connection.query_row(
+        "SELECT COALESCE(MAX(version), 0) FROM schema_migrations",
+        [],
+        |row| row.get(0),
+    )?;
+    if current_version < 3 {
+        let tx = connection.transaction()?;
+        tx.execute_batch(
+            "CREATE INDEX IF NOT EXISTS idx_intelligence_events_kind_time
+             ON intelligence_events(kind, occurred_at DESC);",
+        )?;
+        tx.execute("INSERT INTO schema_migrations(version) VALUES (3)", [])?;
+        tx.commit()?;
+    }
+    Ok(())
+}
+
+const CPU_PRESSURE_THRESHOLD_PERCENT: f64 = 80.0;
+const CPU_PRESSURE_CONFIRMATION_SAMPLES: u32 = 5;
+const MEMORY_PRESSURE_THRESHOLD_PERCENT: f64 = 90.0;
+const MEMORY_PRESSURE_CONFIRMATION_SAMPLES: u32 = 3;
 
 pub fn record_snapshot(
     connection: &Connection,
@@ -57,43 +81,127 @@ pub fn record_snapshot(
     memory_percent: Option<f64>,
     process_count: u64,
 ) -> Result<()> {
-    connection.execute(
+    let tx = connection.unchecked_transaction()?;
+    tx.execute(
         "INSERT INTO telemetry_samples(observed_at, schema_version, cpu_usage_percent, memory_total_bytes, memory_used_bytes, memory_usage_percent, process_count) VALUES (?1, 1, ?2, ?3, ?4, ?5, ?6)",
         params![observed_at, cpu, memory_total, memory_used, memory_percent, process_count],
     )?;
-    let previous: Option<(Option<f64>, Option<f64>)> = connection
-        .query_row(
-            "SELECT cpu_usage_percent, memory_usage_percent FROM telemetry_samples WHERE id < last_insert_rowid() ORDER BY id DESC LIMIT 1",
-            [],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .optional()?;
-    if let Some((old_cpu, old_memory)) = previous {
-        if let Some(current) = cpu {
-            if current >= 80.0 && old_cpu.unwrap_or(0.0) < 80.0 {
-                connection.execute(
-                    "INSERT INTO intelligence_events(occurred_at,kind,title,detail,severity) VALUES (?1,'cpu_spike','CPU usage climbed sharply','Processor usage crossed 80%. ORIN recorded the change; check nearby process activity for context.','warning')",
-                    [observed_at],
-                )?;
-            }
-        }
-        if let Some(current) = memory_percent {
-            if current >= 90.0 && old_memory.unwrap_or(0.0) < 90.0 {
-                connection.execute(
-                    "INSERT INTO intelligence_events(occurred_at,kind,title,detail,severity) VALUES (?1,'memory_pressure','Memory pressure is elevated','Memory usage crossed 90%. This can make switching between apps or loading data feel slower.','warning')",
-                    [observed_at],
-                )?;
-            }
-        }
-    }
-    connection.execute(
+
+    update_pressure_state(
+        &tx,
+        observed_at,
+        "cpu",
+        cpu,
+        CPU_PRESSURE_THRESHOLD_PERCENT,
+        CPU_PRESSURE_CONFIRMATION_SAMPLES,
+        "cpu_pressure",
+        "Sustained CPU pressure detected",
+        "CPU utilization remained at or above 80% for five consecutive valid samples.",
+    )?;
+    update_pressure_state(
+        &tx,
+        observed_at,
+        "memory",
+        memory_percent,
+        MEMORY_PRESSURE_THRESHOLD_PERCENT,
+        MEMORY_PRESSURE_CONFIRMATION_SAMPLES,
+        "memory_pressure",
+        "Sustained memory pressure detected",
+        "Memory utilization remained at or above 90% for three consecutive valid samples.",
+    )?;
+
+    tx.execute(
         "DELETE FROM telemetry_samples WHERE id < (SELECT MAX(id) - 86400 FROM telemetry_samples)",
         [],
     )?;
-    connection.execute(
+    tx.execute(
         "DELETE FROM intelligence_events WHERE id < (SELECT MAX(id) - 2000 FROM intelligence_events)",
         [],
     )?;
+    tx.commit()
+}
+
+fn update_pressure_state(
+    tx: &Transaction<'_>,
+    observed_at: &str,
+    resource: &str,
+    current_value: Option<f64>,
+    threshold: f64,
+    confirmation_samples: u32,
+    event_kind: &str,
+    event_title: &str,
+    event_detail: &str,
+) -> Result<()> {
+    let streak_key = format!("{resource}_pressure_streak");
+    let active_key = format!("{resource}_pressure_active");
+
+    let previous_streak: u32 = tx
+        .query_row(
+            "SELECT value FROM collector_state WHERE key=?1",
+            [&streak_key],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()?
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(0);
+    let active: bool = tx
+        .query_row(
+            "SELECT value FROM collector_state WHERE key=?1",
+            [&active_key],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()?
+        .as_deref()
+        == Some("true");
+
+    match current_value.filter(|value| value.is_finite()) {
+        Some(value) if value >= threshold => {
+            let streak = previous_streak.saturating_add(1);
+            tx.execute(
+                "INSERT OR REPLACE INTO collector_state(key,value) VALUES (?1,?2)",
+                params![streak_key, streak.to_string()],
+            )?;
+            if !active && streak >= confirmation_samples {
+                tx.execute(
+                    "INSERT INTO intelligence_events(occurred_at,kind,title,detail,severity) VALUES (?1,?2,?3,?4,'warning')",
+                    params![observed_at, event_kind, event_title, event_detail],
+                )?;
+                tx.execute(
+                    "INSERT OR REPLACE INTO collector_state(key,value) VALUES (?1,'true')",
+                    [&active_key],
+                )?;
+            }
+        }
+        Some(_) => {
+            tx.execute(
+                "INSERT OR REPLACE INTO collector_state(key,value) VALUES (?1,'0')",
+                [&streak_key],
+            )?;
+            if active {
+                tx.execute(
+                    "INSERT INTO intelligence_events(occurred_at,kind,title,detail,severity) VALUES (?1,?2,?3,?4,'info')",
+                    params![
+                        observed_at,
+                        format!("{event_kind}_resolved"),
+                        format!("{resource} pressure returned below threshold"),
+                        format!("The {resource} pressure condition is no longer present in the latest valid sample.")
+                    ],
+                )?;
+                tx.execute(
+                    "INSERT OR REPLACE INTO collector_state(key,value) VALUES (?1,'false')",
+                    [&active_key],
+                )?;
+            }
+        }
+        None => {
+            // Missing telemetry breaks the confirmation streak but cannot prove recovery.
+            tx.execute(
+                "INSERT OR REPLACE INTO collector_state(key,value) VALUES (?1,'0')",
+                [&streak_key],
+            )?;
+        }
+    }
+
     Ok(())
 }
 
@@ -232,49 +340,124 @@ mod tests {
                 row.get(0)
             })
             .expect("read migration version");
-        assert_eq!(version, 2);
+        assert_eq!(version, 3);
     }
 
     #[test]
-    fn records_threshold_crossings_once_per_transition() {
+    fn records_pressure_only_after_sustained_samples_and_once_per_episode() {
         let connection = Connection::open_in_memory().expect("database");
         connection.execute_batch(INITIAL_SCHEMA).expect("schema");
+        for index in 0..4 {
+            record_snapshot(
+                &connection,
+                &format!("2026-12-27T10:00:{:02}Z", index),
+                Some(85.0),
+                16000,
+                14500,
+                Some(91.0),
+                20,
+            )
+            .expect("elevated sample");
+        }
+        let cpu_before_confirmation: i64 = connection
+            .query_row("SELECT COUNT(*) FROM intelligence_events WHERE kind='cpu_pressure'", [], |row| row.get(0))
+            .expect("CPU pressure count");
+        let memory_after_confirmation: i64 = connection
+            .query_row("SELECT COUNT(*) FROM intelligence_events WHERE kind='memory_pressure'", [], |row| row.get(0))
+            .expect("memory pressure count");
+        assert_eq!(cpu_before_confirmation, 0);
+        assert_eq!(memory_after_confirmation, 1);
+
         record_snapshot(
             &connection,
-            "2026-12-27T10:00:00Z",
-            Some(40.0),
-            16000,
-            8000,
-            Some(50.0),
-            20,
-        )
-        .expect("baseline");
-        record_snapshot(
-            &connection,
-            "2026-12-27T10:00:01Z",
+            "2026-12-27T10:00:05Z",
             Some(85.0),
             16000,
             14500,
             Some(91.0),
             20,
         )
-        .expect("cross threshold");
+        .expect("CPU confirmation");
         record_snapshot(
             &connection,
-            "2026-12-27T10:00:02Z",
+            "2026-12-27T10:00:06Z",
             Some(88.0),
             16000,
             14600,
             Some(92.0),
             20,
         )
-        .expect("remain elevated");
-        let count: i64 = connection
-            .query_row("SELECT COUNT(*) FROM intelligence_events", [], |row| {
-                row.get(0)
-            })
-            .expect("count events");
-        assert_eq!(count, 2);
+        .expect("continued pressure");
+        let cpu_events: i64 = connection
+            .query_row("SELECT COUNT(*) FROM intelligence_events WHERE kind='cpu_pressure'", [], |row| row.get(0))
+            .expect("CPU pressure count");
+        let memory_events: i64 = connection
+            .query_row("SELECT COUNT(*) FROM intelligence_events WHERE kind='memory_pressure'", [], |row| row.get(0))
+            .expect("memory pressure count");
+        assert_eq!(cpu_events, 1);
+        assert_eq!(memory_events, 1);
+
+        record_snapshot(
+            &connection,
+            "2026-12-27T10:00:07Z",
+            Some(35.0),
+            16000,
+            7000,
+            Some(44.0),
+            20,
+        )
+        .expect("pressure resolved");
+        let resolved: i64 = connection
+            .query_row("SELECT COUNT(*) FROM intelligence_events WHERE kind IN ('cpu_pressure_resolved','memory_pressure_resolved')", [], |row| row.get(0))
+            .expect("resolved events");
+        assert_eq!(resolved, 2);
+    }
+
+    #[test]
+    fn unavailable_telemetry_does_not_claim_pressure_recovery() {
+        let connection = Connection::open_in_memory().expect("database");
+        connection.execute_batch(INITIAL_SCHEMA).expect("schema");
+        for index in 0..3 {
+            record_snapshot(
+                &connection,
+                &format!("2026-12-27T10:00:{:02}Z", index),
+                Some(40.0),
+                16000,
+                15000,
+                Some(92.0),
+                20,
+            )
+            .expect("pressure sample");
+        }
+        record_snapshot(
+            &connection,
+            "2026-12-27T10:00:04Z",
+            None,
+            16000,
+            15000,
+            None,
+            20,
+        )
+        .expect("missing sample");
+        let resolved: i64 = connection
+            .query_row("SELECT COUNT(*) FROM intelligence_events WHERE kind='memory_pressure_resolved'", [], |row| row.get(0))
+            .expect("resolved events");
+        assert_eq!(resolved, 0);
+
+        record_snapshot(
+            &connection,
+            "2026-12-27T10:00:05Z",
+            Some(40.0),
+            16000,
+            7000,
+            Some(44.0),
+            20,
+        )
+        .expect("valid recovery sample");
+        let resolved: i64 = connection
+            .query_row("SELECT COUNT(*) FROM intelligence_events WHERE kind='memory_pressure_resolved'", [], |row| row.get(0))
+            .expect("resolved events");
+        assert_eq!(resolved, 1);
     }
 
     #[test]
