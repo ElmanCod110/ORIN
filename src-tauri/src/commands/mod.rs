@@ -285,7 +285,7 @@ pub fn get_intelligence_feed(state: State<'_, AppState>) -> Result<IntelligenceF
         let seconds = gap.round() as u64;
         correlations.push(CorrelationInsight {
             id: format!("process-cpu-{id}"),
-            occurred_at: spike_at,
+            occurred_at: spike_at.clone(),
             title: format!(
                 "{} preceded a CPU spike",
                 process_title.trim_end_matches(" started")
