@@ -45,3 +45,9 @@ A CPU-pressure correlation is emitted only when a recent process sample overlaps
 - Low: at least 5% contribution and sample no more than 5 seconds old.
 
 The explanation explicitly states that measurable CPU contribution is not proof of causation. If no qualifying process sample exists, ORIN reports insufficient evidence rather than inventing a process association.
+
+## Windows Event Log diagnostics
+
+The Windows diagnostics collector queries only selected event identifiers from the System and Application channels. It runs on demand from the Insights page, is throttled to one collection attempt per channel every 120 seconds, and uses independent EventRecordID cursors. It reads at most five 100-record pages per channel per attempt and retains only classified summaries and a small set of non-path fields. The raw XML and unrelated application payloads are not stored.
+
+The collector tracks log resets by comparing the latest EventRecordID with the saved per-channel cursor. Access failures are reported as unavailable; they do not advance that channel's cursor. A display-driver recovery, WHEA record, LiveKernelEvent, application crash, or service failure is diagnostic evidence, not an automatic root-cause conclusion.
