@@ -408,21 +408,19 @@ fn build_correlations(database: &Connection) -> Result<Vec<CorrelationInsight>, 
                 continue;
             }
 
-            let (confidence, rank) =
-                if cpu_percent >= 35.0 && age_seconds <= 2.0 && interval_ms <= 3_000 {
-                    ("high", 3)
-                } else if cpu_percent >= 20.0 && age_seconds <= 3.0 {
-                    ("moderate", 2)
-                } else {
-                    ("low", 1)
-                };
+            let rank = if cpu_percent >= 35.0 && age_seconds <= 2.0 && interval_ms <= 3_000 {
+                3
+            } else if cpu_percent >= 20.0 && age_seconds <= 3.0 {
+                2
+            } else {
+                1
+            };
             confidence_rank = confidence_rank.max(rank);
             process_evidence_count += 1;
             process_names.push(name.clone());
             evidence.push(format!(
                 "Process evidence: {name} (PID {pid}, start time {started_at}) used {cpu_percent:.1}% of total machine CPU capacity at {sampled_at}; the measured process interval was {interval_ms} ms and the sample preceded the pressure event by {age_seconds:.2} seconds. This is measured contribution, not proof of sole causation."
             ));
-            let _ = confidence;
         }
 
         // Windows records are contextual evidence only. They never increase the
@@ -1038,4 +1036,123 @@ pub fn terminate_process(
     }
 
     Ok(TerminatedProcess { pid, name })
+}
+
+#[cfg(test)]
+mod intelligence_correlation_tests {
+    use super::build_correlations;
+    use crate::{
+        domain::process::{ProcessInfo, ProcessSnapshot},
+        storage,
+    };
+    use rusqlite::Connection;
+
+    fn database_with_cpu_pressure() -> (tempfile::TempDir, Connection) {
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let connection =
+            storage::initialize(&directory.path().join("correlation-test.sqlite3"))
+                .expect("initialize test database");
+        for second in 0..5 {
+            storage::record_snapshot(
+                &connection,
+                &format!("2026-12-27T10:00:{second:02}Z"),
+                Some(85.0),
+                16_000,
+                14_000,
+                Some(50.0),
+                24,
+            )
+            .expect("record CPU pressure sample");
+        }
+        (directory, connection)
+    }
+
+    fn diagnostic_event(
+        occurred_at: &str,
+    ) -> crate::domain::diagnostics::WindowsDiagnosticEvent {
+        crate::domain::diagnostics::WindowsDiagnosticEvent {
+            channel: "System".into(),
+            record_id: 42,
+            occurred_at: occurred_at.into(),
+            provider: "Display".into(),
+            event_id: 4101,
+            kind: "display_driver_recovery".into(),
+            severity: "warning".into(),
+            summary: "Windows reported a display driver timeout and recovery".into(),
+            detail: "The event is contextual evidence, not proof of cause.".into(),
+        }
+    }
+
+    #[test]
+    fn groups_process_and_windows_evidence_into_one_pressure_episode() {
+        let (_directory, connection) = database_with_cpu_pressure();
+        let process = ProcessInfo {
+            pid: 1234,
+            parent_pid: Some(100),
+            name: "renderer.exe".into(),
+            cpu_usage_percent: Some(40.0),
+            memory_bytes: 64 * 1024 * 1024,
+            started_at_epoch_seconds: 1_700_000_000,
+        };
+        let snapshot = ProcessSnapshot::complete(vec![process])
+            .with_sampling("2026-12-27T10:00:02Z".into(), Some(2_000));
+        storage::record_process_snapshot(&connection, &snapshot.observed_at, &snapshot)
+            .expect("record process sample");
+        storage::record_windows_diagnostics(
+            &connection,
+            "System",
+            &[diagnostic_event("2026-12-27T10:00:05Z")],
+            42,
+        )
+        .expect("record diagnostic event");
+
+        let correlations = build_correlations(&connection).expect("build correlations");
+        assert_eq!(correlations.len(), 1);
+        assert_eq!(correlations[0].confidence, "high");
+        assert!(correlations[0]
+            .evidence
+            .iter()
+            .any(|item| item.contains("Process evidence")));
+        assert!(correlations[0]
+            .evidence
+            .iter()
+            .any(|item| item.contains("Windows diagnostic context")));
+        assert!(correlations[0].explanation.contains("not proof"));
+    }
+
+    #[test]
+    fn windows_diagnostic_context_is_useful_without_process_attribution() {
+        let (_directory, connection) = database_with_cpu_pressure();
+        storage::record_windows_diagnostics(
+            &connection,
+            "System",
+            &[diagnostic_event("2026-12-27T10:00:06Z")],
+            42,
+        )
+        .expect("record diagnostic event");
+
+        let correlations = build_correlations(&connection).expect("build correlations");
+        assert_eq!(correlations.len(), 1);
+        assert_eq!(correlations[0].confidence, "low");
+        assert!(correlations[0].title.contains("Windows diagnostic"));
+        assert!(!correlations[0]
+            .evidence
+            .iter()
+            .any(|item| item.contains("Process evidence")));
+    }
+
+    #[test]
+    fn unrelated_distant_windows_events_do_not_create_a_correlation() {
+        let (_directory, connection) = database_with_cpu_pressure();
+        storage::record_windows_diagnostics(
+            &connection,
+            "System",
+            &[diagnostic_event("2026-12-27T09:56:00Z")],
+            42,
+        )
+        .expect("record distant diagnostic event");
+
+        let correlations = build_correlations(&connection).expect("build correlations");
+        assert!(correlations.is_empty());
+    }
 }
