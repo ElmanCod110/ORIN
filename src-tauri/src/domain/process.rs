@@ -74,9 +74,7 @@ impl ProcessSnapshot {
         // Windows reserves PID 0 for the synthetic Idle process and PID 4 for
         // System. Other protected Windows processes may also deny creation-time access.
         // Their fixed kernel roles or protected identities are safe to track by PID/name.
-        let lifecycle_safe = processes
-            .iter()
-            .all(ProcessInfo::has_stable_identity);
+        let lifecycle_safe = processes.iter().all(ProcessInfo::has_stable_identity);
         let message = (!lifecycle_safe).then_some(
             "Lifecycle events for processes without a reliable identity are withheld.".to_string(),
         );

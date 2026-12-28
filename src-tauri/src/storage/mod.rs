@@ -1006,11 +1006,7 @@ mod tests {
         record_process_snapshot(
             &connection,
             "2026-12-27T10:00:02Z",
-            &ProcessSnapshot::complete(vec![
-                app_without_start_time,
-                protected_unknown,
-                new_app,
-            ]),
+            &ProcessSnapshot::complete(vec![app_without_start_time, protected_unknown, new_app]),
         )
         .expect("reconcile trackable processes");
 
@@ -1029,7 +1025,9 @@ mod tests {
             )
             .expect("stop event count");
         let tracked: i64 = connection
-            .query_row("SELECT COUNT(*) FROM active_processes", [], |row| row.get(0))
+            .query_row("SELECT COUNT(*) FROM active_processes", [], |row| {
+                row.get(0)
+            })
             .expect("tracked process count");
         assert_eq!(starts, 1);
         assert_eq!(stops, 0);
