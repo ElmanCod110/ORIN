@@ -149,6 +149,37 @@ fn apply_migrations(connection: &mut Connection) -> Result<()> {
         tx.execute("INSERT INTO schema_migrations(version) VALUES (6)", [])?;
         tx.commit()?;
     }
+    if current_version < 7 {
+        let tx = connection.transaction()?;
+        tx.execute_batch(
+            "CREATE TABLE windows_diagnostic_events_v7 (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                channel TEXT NOT NULL,
+                record_id INTEGER NOT NULL,
+                occurred_at TEXT NOT NULL,
+                provider TEXT NOT NULL,
+                event_id INTEGER NOT NULL,
+                kind TEXT NOT NULL,
+                severity TEXT NOT NULL,
+                summary TEXT NOT NULL,
+                detail TEXT NOT NULL,
+                UNIQUE(channel, record_id, occurred_at)
+            );
+            INSERT INTO windows_diagnostic_events_v7(
+                id,channel,record_id,occurred_at,provider,event_id,kind,severity,summary,detail
+            )
+            SELECT id,channel,record_id,occurred_at,provider,event_id,kind,severity,summary,detail
+            FROM windows_diagnostic_events;
+            DROP TABLE windows_diagnostic_events;
+            ALTER TABLE windows_diagnostic_events_v7 RENAME TO windows_diagnostic_events;
+            CREATE INDEX idx_windows_diagnostics_time
+                ON windows_diagnostic_events(occurred_at DESC);
+            CREATE INDEX idx_windows_diagnostics_kind_time
+                ON windows_diagnostic_events(kind, occurred_at DESC);",
+        )?;
+        tx.execute("INSERT INTO schema_migrations(version) VALUES (7)", [])?;
+        tx.commit()?;
+    }
     Ok(())
 }
 
@@ -692,7 +723,7 @@ mod tests {
                 row.get(0)
             })
             .expect("read migration version");
-        assert_eq!(version, 6);
+        assert_eq!(version, 7);
     }
 
     #[test]
@@ -1193,6 +1224,52 @@ mod tests {
             read_collector_cursor(&connection, "windows_diagnostics_application_cursor")
                 .expect("Application cursor"),
             202
+        );
+    }
+
+    #[test]
+    fn event_record_ids_can_repeat_after_a_channel_log_reset() {
+        let connection = test_connection();
+        let first = WindowsDiagnosticEvent {
+            channel: "System".into(),
+            record_id: 42,
+            occurred_at: "2026-12-27T10:00:00Z".into(),
+            provider: "Display".into(),
+            event_id: 4101,
+            kind: "display_driver_recovery".into(),
+            severity: "warning".into(),
+            summary: "First log generation".into(),
+            detail: "Before reset".into(),
+        };
+        let second = WindowsDiagnosticEvent {
+            channel: "System".into(),
+            record_id: 42,
+            occurred_at: "2026-12-28T10:00:00Z".into(),
+            provider: "Display".into(),
+            event_id: 4101,
+            kind: "display_driver_recovery".into(),
+            severity: "warning".into(),
+            summary: "Second log generation".into(),
+            detail: "After reset".into(),
+        };
+
+        record_windows_diagnostics(&connection, "System", &[first], 42)
+            .expect("store event before reset");
+        record_windows_diagnostics(&connection, "System", &[second], 1)
+            .expect("store reused record ID after reset");
+
+        let count: i64 = connection
+            .query_row(
+                "SELECT COUNT(*) FROM windows_diagnostic_events WHERE channel='System' AND record_id=42",
+                [],
+                |row| row.get(0),
+            )
+            .expect("reused record ID count");
+        assert_eq!(count, 2);
+        assert_eq!(
+            read_collector_cursor(&connection, "windows_diagnostics_system_cursor")
+                .expect("reset System cursor"),
+            1
         );
     }
 
