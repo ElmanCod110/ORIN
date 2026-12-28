@@ -1,5 +1,5 @@
 use crate::domain::diagnostics::WindowsDiagnosticEvent;
-use rusqlite::{params, Connection, OptionalExtension, Result, Transaction};
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension, Result, Transaction};
 use std::{collections::HashMap, path::Path, time::Duration};
 
 const INITIAL_SCHEMA: &str = "
@@ -76,7 +76,7 @@ pub fn initialize(path: &Path) -> Result<Connection> {
 }
 
 pub fn open_existing(path: &Path) -> Result<Connection> {
-    let connection = Connection::open(path)?;
+    let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
     connection.busy_timeout(Duration::from_secs(3))?;
     connection.pragma_update(None, "synchronous", 1_i64)?;
     connection.pragma_update(None, "foreign_keys", "ON")?;
