@@ -93,13 +93,14 @@ export default function App(){
    <div className="mast-actions"><div className="live-state"><span className="live-dot"/>{error?"COLLECTOR ISSUE":"LIVE"}<small>{updated?updated.toLocaleTimeString():"—"}</small></div><button className="icon-button" onClick={()=>setTheme(theme==="dark"?"light":"dark")} aria-label={theme==="dark"?"Switch to light theme":"Switch to dark theme"} title={theme==="dark"?"Light theme":"Dark theme"}>{theme==="dark"?<Sun size={16}/>:<Moon size={16}/>}</button><button className="icon-button" onClick={()=>page==="details"?void refreshDetails():page==="processes"?void refreshProcessList():page==="insights"?void refreshIntelligence():void refresh()} aria-label="Refresh"><RefreshCw size={15}/></button></div>
   </header>
   {error&&page!=="details"&&<div className="notice"><ShieldCheck size={16}/><span>{error}</span></div>}
+  {error&&page==="details"&&<div className="notice"><ShieldCheck size={16}/><span>Live telemetry unavailable: {error}</span></div>}
   <div className="page-stage" key={page}>
    {page==="overview"&&<Overview snapshot={snapshot} processCount={processCount} cpu={cpu} memory={memory} history={history} loading={loading} onOpenResource={openResource}/>} 
    {page==="processes"&&<Processes processes={processes} count={processList.length} loading={processLoading} snapshotStatus={processSnapshotStatus} snapshotMessage={processSnapshotMessage} query={query} setQuery={setQuery} cpuReady={processCpuReady} onSelectProcess={openProcess}/>} 
    {page==="insights"&&<Insights data={intelligence} loading={!intelligence&&!intelligenceError} error={intelligenceError} onRefresh={()=>void refreshIntelligence()}/>}
    {page==="details"&&<Details data={details} loading={detailsLoading} error={detailsError} onRefresh={()=>void refreshDetails()} cpuUsage={data?metric(data.snapshot.cpu_usage_percent):null} cpuSampleIntervalMs={data?.snapshot.cpu_sample_interval_ms??null}/>}
   </div>
-  <footer className="page-foot"><span>ORIN / SYSTEM INTELLIGENCE / 0.3.0</span><span>OBSERVE <i>—</i> UNDERSTAND</span></footer>
+  <footer className="page-foot"><span>ORIN / SYSTEM INTELLIGENCE / 0.3.1</span><span>OBSERVE <i>—</i> UNDERSTAND</span></footer>
  </section></main><InspectorDrawer open={drawerOpen} resource={resourceInspection} resourceLoading={resourceLoading} resourceError={resourceError} process={selectedProcess} processCpuReady={processCpuReady} processActionLoading={processActionLoading} processActionError={processActionError} onClose={closeInspector} onRefresh={()=>{if(selectedResource)void openResource(selectedResource);}} onTerminate={()=>void endSelectedProcess()}/></>;
 }
 
