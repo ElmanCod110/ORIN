@@ -9,7 +9,7 @@ type Page="overview"|"processes"|"insights"|"details";
 type Point={time:string;cpu:number;memory:number};
 const SAMPLE_MS=1000,PROCESS_SAMPLE_MS=2000,HISTORY_LIMIT=60;
 const bytes=(n:number)=>{if(!Number.isFinite(n)||n<0)return "—";const u=["B","KB","MB","GB","TB","PB"];let i=0,v=n;while(v>=1024&&i<u.length-1){v/=1024;i++;}return v.toFixed(i?1:0)+" "+u[i];};
-const processMemory=(process:ProcessInfo)=>process.started_at_epoch_seconds===0?"Unavailable":processMemory(process);
+const processMemory=(process:ProcessInfo):string=>process.started_at_epoch_seconds===0?"Unavailable":bytes(process.memory_bytes);
 const pct=(n:number,total:number)=>total>0?(n/total*100).toFixed(1)+"%":"—";
 const metric=(v:DashboardData["snapshot"]["cpu_usage_percent"])=>v.status==="available"?v.value:null;
 const clock=(value:number)=>value?new Date(value*1000).toLocaleTimeString([],{hour:"2-digit",minute:"2-digit",second:"2-digit"}):"—";
