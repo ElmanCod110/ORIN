@@ -275,6 +275,21 @@ fn parse_event_xml(channel: &str, xml: &str) -> Result<ParsedBatch, String> {
 }
 
 #[cfg(target_os = "windows")]
+fn safe_component_name(value: &str, fallback: &str) -> String {
+    let name = value
+        .rsplit(|character| character == '\\' || character == '/')
+        .next()
+        .unwrap_or(value)
+        .trim()
+        .trim_matches('"');
+    if name.is_empty() {
+        fallback.to_string()
+    } else {
+        name.to_string()
+    }
+}
+
+#[cfg(target_os = "windows")]
 fn classify_event(
     provider: &str,
     event_id: u32,
@@ -307,20 +322,20 @@ fn classify_event(
         let app = data
             .get("AppName")
             .or_else(|| data.get("FaultingApplicationName"))
-            .map(String::as_str)
-            .unwrap_or("unknown application");
+            .map(|value| safe_component_name(value, "unknown application"))
+            .unwrap_or_else(|| "unknown application".to_string());
         let module = data
             .get("ModuleName")
             .or_else(|| data.get("FaultingModuleName"))
-            .map(String::as_str)
-            .unwrap_or("unknown module");
+            .map(|value| safe_component_name(value, "unknown module"))
+            .unwrap_or_else(|| "unknown module".to_string());
         ("application_crash", "warning", "Windows reported an application crash",
          format!("Application: {app}; faulting module: {module}. File paths and unrelated event payloads are intentionally not retained."))
     } else if event_id == 1002 && provider_lower.contains("application hang") {
         let app = data
             .get("AppName")
-            .map(String::as_str)
-            .unwrap_or("unknown application");
+            .map(|value| safe_component_name(value, "unknown application"))
+            .unwrap_or_else(|| "unknown application".to_string());
         (
             "application_hang",
             "warning",
@@ -484,8 +499,8 @@ mod tests {
             "Application Error",
             1000,
             &data(&[
-                ("AppName", "game.exe"),
-                ("ModuleName", "graphics.dll"),
+                ("AppName", "C:\\Users\\Example\\game.exe"),
+                ("ModuleName", "C:\\Windows\\System32\\graphics.dll"),
                 ("AppPath", "C:\\Users\\Example\\game.exe"),
             ]),
         )
@@ -494,5 +509,6 @@ mod tests {
         assert!(classified.3.contains("game.exe"));
         assert!(classified.3.contains("graphics.dll"));
         assert!(!classified.3.contains("C:\\Users"));
+        assert!(!classified.3.contains("C:\\Windows"));
     }
 }
