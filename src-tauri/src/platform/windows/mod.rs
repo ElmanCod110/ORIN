@@ -350,10 +350,6 @@ pub fn collect_system_details(
     }
 }
 
-fn normalize_process_cpu(raw_percent: f32, logical_cores: f32) -> f32 {
-    (raw_percent / logical_cores.max(1.0)).clamp(0.0, 100.0)
-}
-
 pub fn lock_system(state: &AppState) -> Result<MutexGuard<'_, System>, String> {
     state
         .system

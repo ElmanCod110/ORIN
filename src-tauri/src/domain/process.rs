@@ -79,6 +79,8 @@ impl ProcessSnapshot {
             status: SnapshotStatus::Failed,
             message: Some(message.into()),
             lifecycle_safe: false,
+            observed_at: String::new(),
+            sample_interval_ms: None,
         }
     }
 
@@ -100,6 +102,16 @@ impl ProcessSnapshot {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failed_snapshot_has_explicit_empty_sampling_metadata() {
+        let snapshot = ProcessSnapshot::failed("collector unavailable");
+        assert_eq!(snapshot.status, SnapshotStatus::Failed);
+        assert!(snapshot.processes.is_empty());
+        assert_eq!(snapshot.observed_at, "");
+        assert_eq!(snapshot.sample_interval_ms, None);
+        assert!(!snapshot.can_reconcile_lifecycle());
+    }
 
     #[test]
     fn missing_process_start_time_disables_lifecycle_reconciliation() {
