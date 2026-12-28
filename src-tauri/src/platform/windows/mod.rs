@@ -91,7 +91,7 @@ fn collect_cpu_metric(tracker: &mut CpuUsageTracker) -> (MetricValue, Option<u64
 }
 #[cfg(target_os = "windows")]
 use serde::Deserialize;
-use std::{sync::MutexGuard, time::Instant};
+use std::{sync::MutexGuard, time::{Duration, Instant}};
 use sysinfo::{
     Components, CpuRefreshKind, Disks, Networks, ProcessRefreshKind, ProcessesToUpdate, System,
 };
@@ -274,7 +274,12 @@ pub fn collect_system_details(
 ) -> SystemDetails {
     // Detailed inventory is on-demand; it never runs on the one-second overview timer.
     system.refresh_cpu_all();
-    let (cpu_usage, _) = collect_cpu_metric(cpu_tracker);
+    // Details and resource-inspector reads must not consume the dashboard sampling
+    // baseline. They reuse a recent dashboard reading or report it unavailable.
+    let cpu_usage = cpu_tracker
+        .latest_reading(Instant::now(), Duration::from_secs(2))
+        .map(|reading| MetricValue::available(reading.utilization_percent, "%"))
+        .unwrap_or_else(|| MetricValue::unavailable("%"));
     system.refresh_memory();
 
     let cpus = system.cpus();
