@@ -140,6 +140,11 @@ fn apply_migrations(connection: &mut Connection) -> Result<()> {
         tx.execute("INSERT INTO schema_migrations(version) VALUES (5)", [])?;
         tx.commit()?;
     }
+    let current_version: i64 = connection.query_row(
+        "SELECT COALESCE(MAX(version), 0) FROM schema_migrations",
+        [],
+        |row| row.get(0),
+    )?;
     if current_version < 6 {
         let tx = connection.transaction()?;
         tx.execute_batch(
@@ -149,6 +154,11 @@ fn apply_migrations(connection: &mut Connection) -> Result<()> {
         tx.execute("INSERT INTO schema_migrations(version) VALUES (6)", [])?;
         tx.commit()?;
     }
+    let current_version: i64 = connection.query_row(
+        "SELECT COALESCE(MAX(version), 0) FROM schema_migrations",
+        [],
+        |row| row.get(0),
+    )?;
     if current_version < 7 {
         let tx = connection.transaction()?;
         tx.execute_batch(

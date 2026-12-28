@@ -77,9 +77,9 @@ impl ProcessSnapshot {
         let lifecycle_safe = processes
             .iter()
             .all(ProcessInfo::has_stable_identity);
-        let message = (!lifecycle_safe).then(|| {
-            "Lifecycle events for processes without a reliable identity are withheld.".to_string()
-        });
+        let message = (!lifecycle_safe).then_some(
+            "Lifecycle events for processes without a reliable identity are withheld.".to_string(),
+        );
         Self {
             processes,
             status: SnapshotStatus::Complete,
