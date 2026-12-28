@@ -42,6 +42,8 @@ fn has_stable_process_identity(process: &ProcessInfo) -> bool {
         "smss.exe",
         "secure system",
         "registry",
+        "memory compression",
+        "memcompression",
     ]
     .iter()
     .any(|name| process.name.eq_ignore_ascii_case(name))
