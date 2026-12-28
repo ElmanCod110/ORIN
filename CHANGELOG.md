@@ -10,7 +10,7 @@
 - Add throttled, incremental Windows Event Log collection with channel-specific EventRecordID cursors, a persistent 24-hour query boundary, bounded pages, malformed-record protection, and path-sanitized crash summaries.
 - Use a separate SQLite connection for Event Log collection so external diagnostics do not hold the main telemetry database lock.
 - Keep CPU and memory telemetry active while any main page is visible, pause while hidden, and show the actual sample interval in Details.
-- Add SQLite schema migrations through version 6 and regression tests for CPU sampling, process lifecycle filtering, event parsing, cursor isolation, and grouped evidence.
+- Add SQLite schema migrations through version 7 and regression tests for CPU sampling, process lifecycle filtering, event parsing, channel/log-reset cursor isolation, and grouped evidence.
 - Align frontend, Rust, and Tauri application versions at 0.3.1.
 
 **Validation status:** automated CI and physical Windows comparison are pending. A successful build alone will not be treated as proof that CPU readings match Task Manager.
