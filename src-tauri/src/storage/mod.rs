@@ -68,7 +68,7 @@ pub fn initialize(path: &Path) -> Result<Connection> {
     let mut connection = Connection::open(path)?;
     connection.busy_timeout(Duration::from_secs(3))?;
     connection.pragma_update(None, "journal_mode", "WAL")?;
-    connection.pragma_update(None, "synchronous", "NORMAL")?;
+    connection.pragma_update(None, "synchronous", 1_i64)?;
     connection.pragma_update(None, "foreign_keys", "ON")?;
     connection.execute_batch(INITIAL_SCHEMA)?;
     apply_migrations(&mut connection)?;
@@ -78,7 +78,7 @@ pub fn initialize(path: &Path) -> Result<Connection> {
 pub fn open_existing(path: &Path) -> Result<Connection> {
     let connection = Connection::open(path)?;
     connection.busy_timeout(Duration::from_secs(3))?;
-    connection.pragma_update(None, "synchronous", "NORMAL")?;
+    connection.pragma_update(None, "synchronous", 1_i64)?;
     connection.pragma_update(None, "foreign_keys", "ON")?;
     Ok(connection)
 }
