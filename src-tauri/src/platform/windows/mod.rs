@@ -36,9 +36,15 @@ extern "system" {
     fn GetActiveProcessorCount(group_number: u16) -> u32;
 }
 
+#[cfg(target_os = "windows")]
 fn validate_processor_group_count(processor_count: u32) -> Result<(), CpuSourceError> {
-    validate_processor_group_count(processor_count)?;
-    Ok(())
+    if processor_count == 0 {
+        Err(CpuSourceError::ApiFailure)
+    } else if processor_count > 64 {
+        Err(CpuSourceError::UnsupportedProcessorGroups)
+    } else {
+        Ok(())
+    }
 }
 
 #[cfg(target_os = "windows")]
@@ -47,12 +53,7 @@ fn read_system_cpu_times() -> Result<CpuTimes, CpuSourceError> {
     // Above that, it reports the calling processor group, which is not a machine-wide total.
     const ALL_PROCESSOR_GROUPS: u16 = 0xffff;
     let processor_count = unsafe { GetActiveProcessorCount(ALL_PROCESSOR_GROUPS) };
-    if processor_count == 0 {
-        return Err(CpuSourceError::ApiFailure);
-    }
-    if processor_count > 64 {
-        return Err(CpuSourceError::UnsupportedProcessorGroups);
-    }
+    validate_processor_group_count(processor_count)?;
 
     let (mut idle, mut kernel, mut user) = (
         FileTime::default(),
@@ -201,11 +202,15 @@ pub fn collect_all_processes(
     let mut last_partial = Vec::new();
     let mut last_error = "Windows process snapshot could not be completed".to_string();
     let mut had_process_refresh = false;
+    let mut had_successful_enumeration = false;
 
     // Retry once when the process set changes during enumeration and detail collection.
     for _attempt in 0..2 {
         let process_ids = match enumerate_process_ids() {
-            Ok(ids) if !ids.is_empty() => ids,
+            Ok(ids) if !ids.is_empty() => {
+                had_successful_enumeration = true;
+                ids
+            },
             Ok(_) => {
                 last_error = "Windows returned an empty process list".to_string();
                 continue;
@@ -294,7 +299,11 @@ pub fn collect_all_processes(
         );
     }
 
-    ProcessSnapshot::incomplete(last_partial, last_error)
+    if had_successful_enumeration {
+        ProcessSnapshot::incomplete(last_partial, last_error)
+    } else {
+        ProcessSnapshot::failed(last_error)
+    }
 }
 
 #[cfg(not(target_os = "windows"))]
