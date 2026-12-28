@@ -60,7 +60,7 @@ pub fn collect(_connection: &Connection, _state: &mut DiagnosticsCollectorState)
 #[cfg(target_os = "windows")]
 fn format_channel_status(result: Result<usize, String>) -> String {
     match result {
-        Ok(count) => format!("{count} new records"),
+        Ok(count) => format!("{count} relevant events"),
         Err(_) => "unavailable (permission or Event Log error)".to_string(),
     }
 }

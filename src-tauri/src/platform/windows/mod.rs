@@ -15,7 +15,7 @@ use crate::{
     AppState,
 };
 use chrono::Utc;
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CpuSourceError {
     UnsupportedProcessorGroups,
     ApiFailure,
@@ -34,6 +34,11 @@ struct FileTime {
 extern "system" {
     fn GetSystemTimes(idle: *mut FileTime, kernel: *mut FileTime, user: *mut FileTime) -> i32;
     fn GetActiveProcessorCount(group_number: u16) -> u32;
+}
+
+fn validate_processor_group_count(processor_count: u32) -> Result<(), CpuSourceError> {
+    validate_processor_group_count(processor_count)?;
+    Ok(())
 }
 
 #[cfg(target_os = "windows")]
@@ -603,9 +608,20 @@ mod tests {
     use super::normalize_process_cpu;
 
     #[test]
+    fn cpu_counter_api_rejects_unsupported_processor_group_totals() {
+        assert_eq!(validate_processor_group_count(0), Err(super::CpuSourceError::ApiFailure));
+        assert_eq!(validate_processor_group_count(64), Ok(()));
+        assert_eq!(
+            validate_processor_group_count(128),
+            Err(super::CpuSourceError::UnsupportedProcessorGroups)
+        );
+    }
+
+    #[test]
     fn process_cpu_is_normalized_to_total_machine_capacity() {
         assert!((normalize_process_cpu(200.0, 8).unwrap() - 25.0).abs() < f32::EPSILON);
-        assert_eq!(normalize_process_cpu(900.0, 4), Some(100.0));
+        assert_eq!(normalize_process_cpu(400.0, 4), Some(100.0));
+        assert_eq!(normalize_process_cpu(900.0, 4), None);
         assert_eq!(normalize_process_cpu(25.0, 0), None);
         assert_eq!(normalize_process_cpu(f32::NAN, 8), None);
         assert_eq!(normalize_process_cpu(f32::INFINITY, 8), None);
