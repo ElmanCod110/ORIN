@@ -229,7 +229,8 @@ fn parse_event_xml(channel: &str, xml: &str) -> Result<ParsedBatch, String> {
             .children()
             .find(|node| node.has_tag_name("EventID"))
             .and_then(|node| node.text())
-            .and_then(|value| value.parse::<u32>().ok());
+            .and_then(|value| value.parse::<u32>().ok())
+            .ok_or_else(|| "Event Log record had no valid event ID".to_string())?;
         let provider = system
             .children()
             .find(|node| node.has_tag_name("Provider"))
@@ -239,11 +240,10 @@ fn parse_event_xml(channel: &str, xml: &str) -> Result<ParsedBatch, String> {
             .children()
             .find(|node| node.has_tag_name("TimeCreated"))
             .and_then(|node| node.attribute("SystemTime"))
-            .unwrap_or("")
+            .ok_or_else(|| "Event Log record had no timestamp".to_string())?
             .to_string();
-        let Some(event_id) = event_id else {
-            continue;
-        };
+        chrono::DateTime::parse_from_rfc3339(&occurred_at)
+            .map_err(|_| "Event Log record had an invalid timestamp".to_string())?;
 
         let data = event
             .descendants()
@@ -445,6 +445,16 @@ mod tests {
         assert_eq!(batch.events.len(), 1);
         assert_eq!(batch.events[0].channel, "System");
         assert_eq!(batch.events[0].record_id, 101);
+    }
+
+    #[test]
+    fn records_without_timestamps_are_rejected_before_cursor_advancement() {
+        let xml = r#"<Event><System>
+            <Provider Name="Display"/>
+            <EventID>4101</EventID>
+            <EventRecordID>102</EventRecordID>
+        </System></Event>"#;
+        assert!(parse_event_xml("System", xml).is_err());
     }
 
     #[test]
