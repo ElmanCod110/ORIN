@@ -155,7 +155,7 @@ mod tests {
             started_at_epoch_seconds: 0,
         };
 
-        let mut csrss = ProcessInfo {
+        let csrss = ProcessInfo {
             pid: 896,
             parent_pid: None,
             name: "csrss.exe".into(),
@@ -163,7 +163,6 @@ mod tests {
             memory_bytes: 0,
             started_at_epoch_seconds: 0,
         };
-        csrss.started_at_epoch_seconds = 0;
         let registry = ProcessInfo {
             pid: 164,
             parent_pid: None,
