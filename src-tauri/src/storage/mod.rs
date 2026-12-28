@@ -584,7 +584,7 @@ pub fn record_process_snapshot(
         }
 
         for (pid, started_at, name, parent_pid, cpu_usage_percent, memory_bytes) in &previous {
-            let current_pid = snapshot.processes.iter().any(|process| process.pid == *pid);
+            let current_pid = current_pids.contains(pid);
             if !current_pid
                 && initialized
                 && is_lifecycle_event_relevant(

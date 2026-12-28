@@ -180,7 +180,7 @@ mod tests {
     }
 
     #[test]
-    fn missing_process_start_time_disables_lifecycle_reconciliation() {
+    fn unknown_process_identity_is_withheld_without_blocking_complete_snapshot() {
         let snapshot = ProcessSnapshot::complete(vec![ProcessInfo {
             pid: 42,
             parent_pid: None,
