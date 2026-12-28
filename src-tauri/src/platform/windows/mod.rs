@@ -85,8 +85,14 @@ fn collect_cpu_metric(tracker: &mut CpuUsageTracker) -> (MetricValue, Option<u64
             ),
             None => (MetricValue::unavailable("%"), None),
         },
-        Err(CpuSourceError::UnsupportedProcessorGroups) => (MetricValue::unsupported("%"), None),
-        Err(CpuSourceError::ApiFailure) => (MetricValue::error("%"), None),
+        Err(CpuSourceError::UnsupportedProcessorGroups) => {
+            tracker.reset();
+            (MetricValue::unsupported("%"), None)
+        }
+        Err(CpuSourceError::ApiFailure) => {
+            tracker.reset();
+            (MetricValue::error("%"), None)
+        }
     }
 }
 #[cfg(target_os = "windows")]

@@ -203,6 +203,25 @@ mod tests {
     }
 
     #[test]
+    fn explicit_reset_clears_both_counter_baseline_and_latest_value() {
+        let start = Instant::now();
+        let mut tracker = CpuUsageTracker::default();
+        tracker.observe(sample(100, 200, 100), start);
+        tracker.observe(sample(150, 300, 150), start + Duration::from_secs(1));
+        assert!(tracker
+            .latest_reading(start + Duration::from_secs(1), Duration::from_secs(2))
+            .is_some());
+
+        tracker.reset();
+        assert!(tracker
+            .latest_reading(start + Duration::from_secs(1), Duration::from_secs(2))
+            .is_none());
+        assert!(tracker
+            .observe(sample(200, 400, 200), start + Duration::from_secs(2))
+            .is_none());
+    }
+
+    #[test]
     fn invalid_sample_clears_the_cached_reading() {
         let start = Instant::now();
         let mut tracker = CpuUsageTracker::default();
