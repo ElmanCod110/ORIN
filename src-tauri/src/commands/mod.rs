@@ -388,9 +388,7 @@ fn build_correlations(database: &Connection) -> Result<Vec<CorrelationInsight>, 
             .map_err(|error| error.to_string())?;
         drop(samples);
 
-        let mut evidence = vec![format!(
-            "{episode_title} at {episode_at}. {episode_detail}"
-        )];
+        let mut evidence = vec![format!("{episode_title} at {episode_at}. {episode_detail}")];
         let mut process_evidence_count = 0_usize;
         let mut confidence_rank = 0_u8;
         let mut process_names = Vec::new();
@@ -510,7 +508,8 @@ fn build_correlations(database: &Connection) -> Result<Vec<CorrelationInsight>, 
             )
         };
         let diagnostic_context = if diagnostic_rows.is_empty() {
-            "No selected Windows diagnostic event was found within two minutes of this episode.".to_string()
+            "No selected Windows diagnostic event was found within two minutes of this episode."
+                .to_string()
         } else {
             format!(
                 "{} selected Windows diagnostic event(s) were recorded within two minutes of this episode.",
@@ -1049,9 +1048,8 @@ mod intelligence_correlation_tests {
 
     fn database_with_cpu_pressure() -> (tempfile::TempDir, Connection) {
         let directory = tempfile::tempdir().expect("temporary directory");
-        let connection =
-            storage::initialize(&directory.path().join("correlation-test.sqlite3"))
-                .expect("initialize test database");
+        let connection = storage::initialize(&directory.path().join("correlation-test.sqlite3"))
+            .expect("initialize test database");
         for second in 0..5 {
             storage::record_snapshot(
                 &connection,
@@ -1067,9 +1065,7 @@ mod intelligence_correlation_tests {
         (directory, connection)
     }
 
-    fn diagnostic_event(
-        occurred_at: &str,
-    ) -> crate::domain::diagnostics::WindowsDiagnosticEvent {
+    fn diagnostic_event(occurred_at: &str) -> crate::domain::diagnostics::WindowsDiagnosticEvent {
         crate::domain::diagnostics::WindowsDiagnosticEvent {
             channel: "System".into(),
             record_id: 42,

@@ -91,7 +91,10 @@ fn collect_cpu_metric(tracker: &mut CpuUsageTracker) -> (MetricValue, Option<u64
 }
 #[cfg(target_os = "windows")]
 use serde::Deserialize;
-use std::{sync::MutexGuard, time::{Duration, Instant}};
+use std::{
+    sync::MutexGuard,
+    time::{Duration, Instant},
+};
 use sysinfo::{
     Components, CpuRefreshKind, Disks, Networks, ProcessRefreshKind, ProcessesToUpdate, System,
 };

@@ -197,10 +197,7 @@ mod tests {
             .observe(sample(1_000, 2_000, 1_000), start + Duration::from_secs(30))
             .is_none());
         let next = tracker
-            .observe(
-                sample(1_100, 2_100, 1_100),
-                start + Duration::from_secs(31),
-            )
+            .observe(sample(1_100, 2_100, 1_100), start + Duration::from_secs(31))
             .expect("fresh baseline should recover on the next interval");
         assert!((next.utilization_percent - 50.0).abs() < 0.001);
     }

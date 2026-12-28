@@ -385,7 +385,9 @@ mod tests {
         let classified = classify_event("Display", 4101, &BTreeMap::new())
             .expect("display event should be classified");
         assert_eq!(classified.0, "display_driver_recovery");
-        assert!(classified.3.contains("does not by itself establish the cause"));
+        assert!(classified
+            .3
+            .contains("does not by itself establish the cause"));
     }
 
     #[test]

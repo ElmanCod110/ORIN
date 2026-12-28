@@ -699,9 +699,11 @@ mod tests {
             .expect("record invalid CPU sample");
 
         let count: i64 = connection
-            .query_row("SELECT COUNT(*) FROM process_telemetry_samples", [], |row| {
-                row.get(0)
-            })
+            .query_row(
+                "SELECT COUNT(*) FROM process_telemetry_samples",
+                [],
+                |row| row.get(0),
+            )
             .expect("sample count");
         assert_eq!(count, 0);
     }
@@ -862,9 +864,11 @@ mod tests {
             .expect("store Application event");
 
         let count: i64 = connection
-            .query_row("SELECT COUNT(*) FROM windows_diagnostic_events", [], |row| {
-                row.get(0)
-            })
+            .query_row(
+                "SELECT COUNT(*) FROM windows_diagnostic_events",
+                [],
+                |row| row.get(0),
+            )
             .expect("diagnostic count");
         assert_eq!(count, 2);
         assert_eq!(
@@ -921,11 +925,12 @@ mod tests {
 
         assert!(record_windows_diagnostics(&connection, "Security", &[event], 1).is_err());
         let count: i64 = connection
-            .query_row("SELECT COUNT(*) FROM windows_diagnostic_events", [], |row| {
-                row.get(0)
-            })
+            .query_row(
+                "SELECT COUNT(*) FROM windows_diagnostic_events",
+                [],
+                |row| row.get(0),
+            )
             .expect("diagnostic count");
         assert_eq!(count, 0);
     }
-
 }
