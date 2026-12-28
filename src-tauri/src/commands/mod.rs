@@ -388,49 +388,148 @@ fn build_correlations(database: &Connection) -> Result<Vec<CorrelationInsight>, 
             .map_err(|error| error.to_string())?;
         drop(samples);
 
+        let mut evidence = vec![format!(
+            "{episode_title} at {episode_at}. {episode_detail}"
+        )];
+        let mut process_evidence_count = 0_usize;
+        let mut confidence_rank = 0_u8;
+        let mut process_names = Vec::new();
+
         for (pid, started_at, name, cpu_percent, sampled_at, interval_ms, age_seconds) in
             process_samples
         {
-            if !cpu_percent.is_finite() || !(5.0..=100.0).contains(&cpu_percent) {
+            // Discard malformed, stale, and too-short samples. A zero or invalid reading
+            // is never treated as evidence that a process was idle.
+            if !cpu_percent.is_finite()
+                || !(5.0..=100.0).contains(&cpu_percent)
+                || !(0.0..=5.0).contains(&age_seconds)
+                || !(200..=5_000).contains(&interval_ms)
+            {
                 continue;
             }
 
-            // This is an evidence rubric, not a probability estimate.
-            let confidence = if cpu_percent >= 35.0 && age_seconds <= 2.0 && interval_ms <= 3_000 {
-                "high"
-            } else if cpu_percent >= 20.0 && age_seconds <= 3.0 && interval_ms <= 5_000 {
-                "moderate"
-            } else if age_seconds <= 5.0 {
-                "low"
-            } else {
-                continue;
-            };
-
-            correlations.push(CorrelationInsight {
-                id: format!("cpu-pressure-{episode_id}-{pid}-{started_at}"),
-                occurred_at: episode_at.clone(),
-                title: format!("{name} was a significant CPU consumer during system pressure"),
-                explanation: format!(
-                    "{name} was measured at {cpu_percent:.1}% of total machine CPU capacity in the latest complete process snapshot before the sustained CPU-pressure episode. This supports a measurable contribution, but does not establish that the process caused the pressure. Kernel work, interrupts, other processes, and sampling-window differences may also contribute. {episode_detail}"
-                ),
-                confidence: confidence.into(),
-                evidence: vec![
-                    format!(
-                        "Process identity: {name}, PID {pid}, start time {started_at}."
-                    ),
-                    format!(
-                        "Measured process CPU: {cpu_percent:.1}% of total machine capacity at {sampled_at}, over a {interval_ms} ms process sampling interval."
-                    ),
-                    format!(
-                        "{episode_title} at {episode_at}; the episode required five consecutive valid system samples at or above 80%."
-                    ),
-                    format!(
-                        "The process sample preceded the episode record by approximately {:.2} seconds.",
-                        age_seconds.max(0.0)
-                    ),
-                ],
-            });
+            let (confidence, rank) =
+                if cpu_percent >= 35.0 && age_seconds <= 2.0 && interval_ms <= 3_000 {
+                    ("high", 3)
+                } else if cpu_percent >= 20.0 && age_seconds <= 3.0 {
+                    ("moderate", 2)
+                } else {
+                    ("low", 1)
+                };
+            confidence_rank = confidence_rank.max(rank);
+            process_evidence_count += 1;
+            process_names.push(name.clone());
+            evidence.push(format!(
+                "Process evidence: {name} (PID {pid}, start time {started_at}) used {cpu_percent:.1}% of total machine CPU capacity at {sampled_at}; the measured process interval was {interval_ms} ms and the sample preceded the pressure event by {age_seconds:.2} seconds. This is measured contribution, not proof of sole causation."
+            ));
+            let _ = confidence;
         }
+
+        // Windows records are contextual evidence only. They never increase the
+        // process-attribution confidence and are not presented as causal proof.
+        let mut diagnostics = database
+            .prepare(
+                "SELECT occurred_at, channel, provider, event_id, kind, severity, summary, detail,
+                        (julianday(occurred_at) - julianday(?1)) * 86400.0 AS offset_seconds
+                 FROM windows_diagnostic_events
+                 WHERE julianday(occurred_at)
+                     BETWEEN julianday(?1) - (120.0 / 86400.0)
+                         AND julianday(?1) + (120.0 / 86400.0)
+                   AND kind IN (
+                       'display_driver_recovery',
+                       'hardware_error',
+                       'unexpected_shutdown',
+                       'graphics_live_kernel_event',
+                       'application_crash',
+                       'application_hang'
+                   )
+                 ORDER BY ABS((julianday(occurred_at) - julianday(?1)) * 86400.0)
+                 LIMIT 5",
+            )
+            .map_err(|error| error.to_string())?;
+        let diagnostic_rows = diagnostics
+            .query_map([&episode_at], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, u32>(3)?,
+                    row.get::<_, String>(4)?,
+                    row.get::<_, String>(5)?,
+                    row.get::<_, String>(6)?,
+                    row.get::<_, String>(7)?,
+                    row.get::<_, f64>(8)?,
+                ))
+            })
+            .map_err(|error| error.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|error| error.to_string())?;
+        drop(diagnostics);
+
+        for (
+            occurred_at,
+            channel,
+            provider,
+            event_id,
+            kind,
+            severity,
+            summary,
+            detail,
+            offset_seconds,
+        ) in &diagnostic_rows
+        {
+            let relation = if *offset_seconds < 0.0 {
+                format!("{:.1} seconds before", offset_seconds.abs())
+            } else {
+                format!("{offset_seconds:.1} seconds after")
+            };
+            evidence.push(format!(
+                "Windows diagnostic context: {summary} ({kind}, {severity}) was recorded {relation} the pressure event, at {occurred_at}, in the {channel} channel. Provider: {provider}; Event ID: {event_id}. {detail} This timing is contextual evidence, not proof of causation."
+            ));
+        }
+
+        if process_evidence_count == 0 && diagnostic_rows.is_empty() {
+            continue;
+        }
+
+        let title = match (process_evidence_count > 0, !diagnostic_rows.is_empty()) {
+            (true, true) => "Process activity and Windows diagnostics overlapped CPU pressure",
+            (true, false) => "Process activity contributed measurable CPU during system pressure",
+            (false, true) => "Windows diagnostic events occurred near CPU pressure",
+            (false, false) => continue,
+        };
+        let confidence = match confidence_rank {
+            3 => "high",
+            2 => "moderate",
+            _ => "low",
+        };
+        let process_context = if process_names.is_empty() {
+            "No recent process sample met ORIN's evidence thresholds.".to_string()
+        } else {
+            format!(
+                "Recent measurable process consumers included {}.",
+                process_names.join(", ")
+            )
+        };
+        let diagnostic_context = if diagnostic_rows.is_empty() {
+            "No selected Windows diagnostic event was found within two minutes of this episode.".to_string()
+        } else {
+            format!(
+                "{} selected Windows diagnostic event(s) were recorded within two minutes of this episode.",
+                diagnostic_rows.len()
+            )
+        };
+
+        correlations.push(CorrelationInsight {
+            id: format!("cpu-pressure-{episode_id}"),
+            occurred_at: episode_at,
+            title: title.to_string(),
+            explanation: format!(
+                "{process_context} {diagnostic_context} ORIN groups these observations because they overlap in time. Windows diagnostic records provide context, while process CPU readings provide direct measured contribution. Neither establishes a complete root cause; kernel work, interrupts, hardware behavior, and sampling-window differences may also contribute."
+            ),
+            confidence: confidence.into(),
+            evidence,
+        });
     }
 
     Ok(correlations)
