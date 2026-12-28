@@ -532,7 +532,7 @@ fn build_correlations(database: &Connection) -> Result<Vec<CorrelationInsight>, 
             occurred_at: episode_at,
             title: title.to_string(),
             explanation: format!(
-                "{process_context} {diagnostic_context} ORIN groups these observations because they overlap in time. Windows diagnostic records provide context, while process CPU readings provide direct measured contribution. Neither establishes a complete root cause or proof of causation; kernel work, interrupts, hardware behavior, and sampling-window differences may also contribute."
+                "{process_context} {diagnostic_context} ORIN groups these observations because they overlap in time. Windows diagnostic records provide context, while process CPU readings provide direct measured contribution. Neither establishes a complete root cause; this is not proof of causation. Kernel work, interrupts, hardware behavior, and sampling-window differences may also contribute."
             ),
             confidence: confidence.into(),
             evidence,
