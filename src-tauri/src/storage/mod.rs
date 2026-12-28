@@ -157,6 +157,13 @@ pub fn record_windows_diagnostics(
     events: &[WindowsDiagnosticEvent],
     cursor: u64,
 ) -> Result<()> {
+    if !matches!(channel, "System" | "Application")
+        || events.iter().any(|event| event.channel != channel)
+    {
+        return Err(rusqlite::Error::InvalidParameterName(
+            "Windows diagnostic channel does not match the batch".to_string(),
+        ));
+    }
     let tx = connection.unchecked_transaction()?;
     for event in events {
         tx.execute(
@@ -869,6 +876,30 @@ mod tests {
             read_collector_cursor(&connection, "windows_diagnostics_application_cursor")
                 .expect("Application cursor"),
             202
+        );
+    }
+
+    #[test]
+    fn mismatched_event_channel_is_rejected_without_advancing_a_cursor() {
+        let connection = Connection::open_in_memory().expect("database");
+        connection.execute_batch(INITIAL_SCHEMA).expect("schema");
+        let event = WindowsDiagnosticEvent {
+            channel: "Application".into(),
+            record_id: 1,
+            occurred_at: "2026-12-27T10:00:00Z".into(),
+            provider: "Application Error".into(),
+            event_id: 1000,
+            kind: "application_crash".into(),
+            severity: "warning".into(),
+            summary: "Application crash".into(),
+            detail: "Application channel event".into(),
+        };
+
+        assert!(record_windows_diagnostics(&connection, "System", &[event], 99).is_err());
+        assert_eq!(
+            read_collector_cursor(&connection, "windows_diagnostics_system_cursor")
+                .expect("System cursor"),
+            0
         );
     }
 

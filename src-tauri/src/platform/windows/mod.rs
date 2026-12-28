@@ -206,6 +206,8 @@ pub fn collect_all_processes(
             }
         };
         let pids: Vec<Pid> = process_ids.iter().copied().map(Pid::from_u32).collect();
+        // sysinfo timestamps CPU deltas at the beginning of each refresh.
+        let refresh_started_at = Instant::now();
         let updated = system.refresh_processes_specifics(
             ProcessesToUpdate::Some(&pids),
             true,
@@ -214,7 +216,7 @@ pub fn collect_all_processes(
         // Advance the sampling clock for every sysinfo refresh, even if this snapshot
         // later proves incomplete. Otherwise the reported interval would not match
         // sysinfo's internal CPU delta after a retry or a raced process exit.
-        let sample_interval_ms = sampling.record_refresh(Instant::now());
+        let sample_interval_ms = sampling.record_refresh(refresh_started_at);
 
         let mut processes: Vec<ProcessInfo> = pids
             .iter()
