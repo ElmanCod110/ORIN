@@ -470,8 +470,17 @@ pub fn record_process_snapshot(
             .iter()
             .map(|process| (process.pid, process.name.clone()))
             .collect::<HashMap<_, _>>();
+        let current_pids = snapshot
+            .processes
+            .iter()
+            .map(|process| process.pid)
+            .collect::<std::collections::HashSet<_>>();
 
-        for process in &snapshot.processes {
+        for process in snapshot
+            .processes
+            .iter()
+            .filter(|process| process.has_stable_identity())
+        {
             let same_identity = previous.iter().any(|(pid, started_at, _, _, _, _)| {
                 *pid == process.pid && *started_at == process.started_at_epoch_seconds
             });
@@ -559,7 +568,11 @@ pub fn record_process_snapshot(
         }
 
         tx.execute("DELETE FROM active_processes", [])?;
-        for process in &snapshot.processes {
+        for process in snapshot
+            .processes
+            .iter()
+            .filter(|process| process.has_stable_identity())
+        {
             tx.execute(
                 "INSERT OR REPLACE INTO active_processes(pid,started_at,name,parent_pid,last_cpu_usage_percent,memory_bytes) VALUES (?1,?2,?3,?4,?5,?6)",
                 params![
@@ -584,7 +597,7 @@ pub fn record_process_snapshot(
             .processes
             .iter()
             .filter(|process| {
-                (process.started_at_epoch_seconds > 0 || process.pid == 4)
+                process.has_stable_identity()
                     && process
                         .cpu_usage_percent
                         .is_some_and(|usage| usage.is_finite() && (1.0..=100.0).contains(&usage))
@@ -931,6 +944,55 @@ mod tests {
         assert_eq!(starts, 1);
         assert_eq!(stops, 0);
         assert_eq!(active, 3);
+    }
+
+    #[test]
+    fn unknown_process_identity_does_not_block_other_lifecycle_events() {
+        let connection = test_connection();
+        let app = process(10, "editor.exe");
+        let mut protected_unknown = process(11, "unknown.exe");
+        protected_unknown.started_at_epoch_seconds = 0;
+        record_process_snapshot(
+            &connection,
+            "2026-12-27T10:00:00Z",
+            &ProcessSnapshot::complete(vec![app.clone(), protected_unknown.clone()]),
+        )
+        .expect("baseline with one untrackable process");
+
+        let mut app_without_start_time = app;
+        app_without_start_time.started_at_epoch_seconds = 0;
+        let new_app = process(12, "game.exe");
+        record_process_snapshot(
+            &connection,
+            "2026-12-27T10:00:02Z",
+            &ProcessSnapshot::complete(vec![
+                app_without_start_time,
+                protected_unknown,
+                new_app,
+            ]),
+        )
+        .expect("reconcile trackable processes");
+
+        let starts: i64 = connection
+            .query_row(
+                "SELECT COUNT(*) FROM intelligence_events WHERE kind='process_started'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("start event count");
+        let stops: i64 = connection
+            .query_row(
+                "SELECT COUNT(*) FROM intelligence_events WHERE kind='process_stopped'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("stop event count");
+        let tracked: i64 = connection
+            .query_row("SELECT COUNT(*) FROM active_processes", [], |row| row.get(0))
+            .expect("tracked process count");
+        assert_eq!(starts, 1);
+        assert_eq!(stops, 0);
+        assert_eq!(tracked, 1);
     }
 
     #[test]

@@ -29,24 +29,26 @@ pub struct ProcessSnapshot {
     pub sample_interval_ms: Option<u64>,
 }
 
-fn has_stable_process_identity(process: &ProcessInfo) -> bool {
-    if process.started_at_epoch_seconds > 0 || matches!(process.pid, 0 | 4) {
-        return true;
-    }
+impl ProcessInfo {
+    pub fn has_stable_identity(&self) -> bool {
+        if self.started_at_epoch_seconds > 0 || matches!(self.pid, 0 | 4) {
+            return true;
+        }
 
-    // These protected Windows processes cannot be opened for a creation timestamp
-    // under normal user privileges and are not ordinary restartable applications.
-    [
-        "csrss.exe",
-        "lsass.exe",
-        "smss.exe",
-        "secure system",
-        "registry",
-        "memory compression",
-        "memcompression",
-    ]
-    .iter()
-    .any(|name| process.name.eq_ignore_ascii_case(name))
+        // These protected Windows processes may deny creation-time access under
+        // normal user privileges and are not ordinary restartable applications.
+        [
+            "csrss.exe",
+            "lsass.exe",
+            "smss.exe",
+            "secure system",
+            "registry",
+            "memory compression",
+            "memcompression",
+        ]
+        .iter()
+        .any(|name| self.name.eq_ignore_ascii_case(name))
+    }
 }
 
 #[derive(Debug, Default)]
@@ -74,9 +76,10 @@ impl ProcessSnapshot {
         // Their fixed kernel roles or protected identities are safe to track by PID/name.
         let lifecycle_safe = processes
             .iter()
-            .all(|process| has_stable_process_identity(process));
-        let message = (!lifecycle_safe)
-            .then(|| "Lifecycle events are withheld because one or more process start times are unavailable.".to_string());
+            .all(ProcessInfo::has_stable_identity);
+        let message = (!lifecycle_safe).then(|| {
+            "Lifecycle events for processes without a reliable identity are withheld.".to_string()
+        });
         Self {
             processes,
             status: SnapshotStatus::Complete,
@@ -120,7 +123,7 @@ impl ProcessSnapshot {
     }
 
     pub fn can_reconcile_lifecycle(&self) -> bool {
-        self.status == SnapshotStatus::Complete && self.lifecycle_safe
+        self.status == SnapshotStatus::Complete
     }
 }
 
@@ -189,7 +192,8 @@ mod tests {
             started_at_epoch_seconds: 0,
         }]);
         assert_eq!(snapshot.status, SnapshotStatus::Complete);
-        assert!(!snapshot.can_reconcile_lifecycle());
+        assert!(!snapshot.lifecycle_safe);
+        assert!(snapshot.can_reconcile_lifecycle());
         assert!(snapshot.message.is_some());
     }
 }
