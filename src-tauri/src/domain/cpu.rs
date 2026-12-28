@@ -198,7 +198,7 @@ mod tests {
             .is_none());
         let next = tracker
             .observe(
-                sample(1_100, 2_200, 1_100),
+                sample(1_100, 2_100, 1_100),
                 start + Duration::from_secs(31),
             )
             .expect("fresh baseline should recover on the next interval");
