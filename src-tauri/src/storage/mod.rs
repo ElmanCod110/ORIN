@@ -384,6 +384,7 @@ fn is_background_process_name(name: &str) -> bool {
         "registry",
         "system",
         "memory compression",
+        "memcompression",
         "secure system",
         "system idle process",
     ]
