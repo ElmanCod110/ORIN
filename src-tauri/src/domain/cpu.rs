@@ -1,4 +1,6 @@
-use std::time::Instant;
+use std::time::{Duration, Instant};
+
+const MAX_CPU_SAMPLE_INTERVAL: Duration = Duration::from_secs(5);
 
 /// Cumulative Windows processor times, in 100-nanosecond units.
 /// Kernel time includes idle time; user time does not.
@@ -45,7 +47,7 @@ impl CpuUsageTracker {
             self.latest = None;
             return None;
         };
-        if elapsed.is_zero() {
+        if elapsed.is_zero() || elapsed > MAX_CPU_SAMPLE_INTERVAL {
             self.latest = None;
             return None;
         }
@@ -184,6 +186,23 @@ mod tests {
             tracker.latest_reading(start + Duration::from_secs(4), Duration::from_secs(2)),
             None
         );
+    }
+
+    #[test]
+    fn long_gap_is_not_misreported_as_a_current_cpu_sample() {
+        let start = Instant::now();
+        let mut tracker = CpuUsageTracker::default();
+        tracker.observe(sample(100, 200, 100), start);
+        assert!(tracker
+            .observe(sample(1_000, 2_000, 1_000), start + Duration::from_secs(30))
+            .is_none());
+        let next = tracker
+            .observe(
+                sample(1_100, 2_200, 1_100),
+                start + Duration::from_secs(31),
+            )
+            .expect("fresh baseline should recover on the next interval");
+        assert!((next.utilization_percent - 50.0).abs() < 0.001);
     }
 
     #[test]

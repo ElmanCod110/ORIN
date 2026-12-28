@@ -40,7 +40,7 @@ impl ProcessSamplingState {
     pub fn record_refresh(&mut self, now: Instant) -> Option<u64> {
         let previous = self.previous.replace(now)?;
         let elapsed = now.checked_duration_since(previous)?;
-        if elapsed < Duration::from_millis(200) {
+        if !(Duration::from_millis(200)..=Duration::from_secs(5)).contains(&elapsed) {
             return None;
         }
         Some(elapsed.as_millis().min(u128::from(u64::MAX)) as u64)
@@ -159,6 +159,21 @@ mod sampling_tests {
         assert_eq!(
             sampling.record_refresh(start + Duration::from_millis(400)),
             Some(250)
+        );
+    }
+
+    #[test]
+    fn long_process_sampling_gap_requires_a_new_baseline() {
+        let start = Instant::now();
+        let mut sampling = ProcessSamplingState::default();
+        assert_eq!(sampling.record_refresh(start), None);
+        assert_eq!(
+            sampling.record_refresh(start + Duration::from_secs(30)),
+            None
+        );
+        assert_eq!(
+            sampling.record_refresh(start + Duration::from_secs(32)),
+            Some(2_000)
         );
     }
 
