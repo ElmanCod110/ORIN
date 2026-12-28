@@ -275,24 +275,28 @@ pub fn record_snapshot(
     update_pressure_state(
         &tx,
         observed_at,
-        "cpu",
         cpu,
-        CPU_PRESSURE_THRESHOLD_PERCENT,
-        CPU_PRESSURE_CONFIRMATION_SAMPLES,
-        "cpu_pressure",
-        "Sustained CPU pressure detected",
-        "CPU utilization remained at or above 80% for five consecutive valid samples.",
+        &PressureRule {
+            resource: "cpu",
+            threshold: CPU_PRESSURE_THRESHOLD_PERCENT,
+            confirmation_samples: CPU_PRESSURE_CONFIRMATION_SAMPLES,
+            event_kind: "cpu_pressure",
+            event_title: "Sustained CPU pressure detected",
+            event_detail: "CPU utilization remained at or above 80% for five consecutive valid samples.",
+        },
     )?;
     update_pressure_state(
         &tx,
         observed_at,
-        "memory",
         memory_percent,
-        MEMORY_PRESSURE_THRESHOLD_PERCENT,
-        MEMORY_PRESSURE_CONFIRMATION_SAMPLES,
-        "memory_pressure",
-        "Sustained memory pressure detected",
-        "Memory utilization remained at or above 90% for three consecutive valid samples.",
+        &PressureRule {
+            resource: "memory",
+            threshold: MEMORY_PRESSURE_THRESHOLD_PERCENT,
+            confirmation_samples: MEMORY_PRESSURE_CONFIRMATION_SAMPLES,
+            event_kind: "memory_pressure",
+            event_title: "Sustained memory pressure detected",
+            event_detail: "Memory utilization remained at or above 90% for three consecutive valid samples.",
+        },
     )?;
 
     tx.execute(
@@ -306,17 +310,22 @@ pub fn record_snapshot(
     tx.commit()
 }
 
+struct PressureRule<'a> {
+    resource: &'a str,
+    threshold: f64,
+    confirmation_samples: u32,
+    event_kind: &'a str,
+    event_title: &'a str,
+    event_detail: &'a str,
+}
+
 fn update_pressure_state(
     tx: &Transaction<'_>,
     observed_at: &str,
-    resource: &str,
     current_value: Option<f64>,
-    threshold: f64,
-    confirmation_samples: u32,
-    event_kind: &str,
-    event_title: &str,
-    event_detail: &str,
+    rule: &PressureRule<'_>,
 ) -> Result<()> {
+    let resource = rule.resource;
     let streak_key = format!("{resource}_pressure_streak");
     let active_key = format!("{resource}_pressure_active");
 
@@ -340,16 +349,16 @@ fn update_pressure_state(
         == Some("true");
 
     match current_value.filter(|value| value.is_finite()) {
-        Some(value) if value >= threshold => {
+        Some(value) if value >= rule.threshold => {
             let streak = previous_streak.saturating_add(1);
             tx.execute(
                 "INSERT OR REPLACE INTO collector_state(key,value) VALUES (?1,?2)",
                 params![streak_key, streak.to_string()],
             )?;
-            if !active && streak >= confirmation_samples {
+            if !active && streak >= rule.confirmation_samples {
                 tx.execute(
                     "INSERT INTO intelligence_events(occurred_at,kind,title,detail,severity) VALUES (?1,?2,?3,?4,'warning')",
-                    params![observed_at, event_kind, event_title, event_detail],
+                    params![observed_at, rule.event_kind, rule.event_title, rule.event_detail],
                 )?;
                 tx.execute(
                     "INSERT OR REPLACE INTO collector_state(key,value) VALUES (?1,'true')",
@@ -367,7 +376,7 @@ fn update_pressure_state(
                     "INSERT INTO intelligence_events(occurred_at,kind,title,detail,severity) VALUES (?1,?2,?3,?4,'info')",
                     params![
                         observed_at,
-                        format!("{event_kind}_resolved"),
+                        format!("{}_resolved", rule.event_kind),
                         format!("{resource} pressure returned below threshold"),
                         format!("The {resource} pressure condition is no longer present in the latest valid sample.")
                     ],

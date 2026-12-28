@@ -211,16 +211,10 @@ fn read_latest_record_id(channel: &str) -> Result<u64, String> {
         .map_err(|_| "Windows Event Log utility could not be started".to_string())?;
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
-    if stdout.to_ascii_lowercase().contains("no events were found")
-        || stderr.to_ascii_lowercase().contains("no events were found")
-        || stdout.trim().is_empty()
-    {
-        if output.status.success()
-            || stdout.to_ascii_lowercase().contains("no events were found")
-            || stderr.to_ascii_lowercase().contains("no events were found")
-        {
-            return Ok(0);
-        }
+    let no_events = stdout.to_ascii_lowercase().contains("no events were found")
+        || stderr.to_ascii_lowercase().contains("no events were found");
+    if (no_events || stdout.trim().is_empty()) && (output.status.success() || no_events) {
+        return Ok(0);
     }
     if !output.status.success() {
         return Err("Unable to read the latest Windows Event Log record".to_string());
@@ -318,7 +312,7 @@ fn parse_event_xml(channel: &str, xml: &str) -> Result<ParsedBatch, String> {
 #[cfg(target_os = "windows")]
 fn safe_component_name(value: &str, fallback: &str) -> String {
     let name = value
-        .rsplit(|character| character == '\\' || character == '/')
+        .rsplit(['\\', '/'])
         .next()
         .unwrap_or(value)
         .trim()
