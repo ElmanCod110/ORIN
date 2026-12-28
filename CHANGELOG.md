@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.3.1 — 2026-12-28 (development)
+
+- Replace the system-wide CPU estimate with Windows `GetSystemTimes` counter-delta measurement, monotonic intervals, processor-group safeguards, and stale-sample rejection.
+- Initialize sysinfo's logical-processor list before process refreshes and normalize process CPU using the same processor count sysinfo uses internally.
+- Verify process IDs both before and after detail refresh; retry one raced snapshot, withhold process CPU evidence after retries, and never update lifecycle baselines from incomplete snapshots.
+- Track last complete process CPU and memory values to suppress routine Windows service and browser-child start/stop noise while retaining high-impact background process events.
+- Group process CPU observations with selected Windows System/Application diagnostic events around sustained CPU-pressure episodes; clarify that evidence strength is not causal confidence.
+- Add throttled, incremental Windows Event Log collection with channel-specific EventRecordID cursors, a persistent 24-hour query boundary, bounded pages, malformed-record protection, and path-sanitized crash summaries.
+- Use a separate SQLite connection for Event Log collection so external diagnostics do not hold the main telemetry database lock.
+- Keep CPU and memory telemetry active while any main page is visible, pause while hidden, and show the actual sample interval in Details.
+- Add SQLite schema migrations through version 6 and regression tests for CPU sampling, process lifecycle filtering, event parsing, cursor isolation, and grouped evidence.
+- Align frontend, Rust, and Tauri application versions at 0.3.1.
+
+**Validation status:** automated CI and physical Windows comparison are pending. A successful build alone will not be treated as proof that CPU readings match Task Manager.
+
+
 ## 0.3.0 — 2026-12-27 (development)
 
 - Add a persistent, local event timeline for CPU threshold crossings, memory pressure transitions, and process start/stop observations.
