@@ -375,6 +375,7 @@ fn is_background_process_name(name: &str) -> bool {
         "spoolsv.exe",
         "services.exe",
         "lsass.exe",
+        "smss.exe",
         "wininit.exe",
         "winlogon.exe",
         "csrss.exe",

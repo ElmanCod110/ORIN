@@ -29,6 +29,24 @@ pub struct ProcessSnapshot {
     pub sample_interval_ms: Option<u64>,
 }
 
+fn has_stable_process_identity(process: &ProcessInfo) -> bool {
+    if process.started_at_epoch_seconds > 0 || matches!(process.pid, 0 | 4) {
+        return true;
+    }
+
+    // These protected Windows processes cannot be opened for a creation timestamp
+    // under normal user privileges and are not ordinary restartable applications.
+    [
+        "csrss.exe",
+        "lsass.exe",
+        "smss.exe",
+        "secure system",
+        "registry",
+    ]
+    .iter()
+    .any(|name| process.name.eq_ignore_ascii_case(name))
+}
+
 #[derive(Debug, Default)]
 pub struct ProcessSamplingState {
     previous: Option<Instant>,
@@ -52,9 +70,9 @@ impl ProcessSnapshot {
         // Windows reserves PID 0 for the synthetic Idle process and PID 4 for
         // System. sysinfo cannot open these protected identities for a creation
         // timestamp, but their PIDs are fixed and are safe to track without one.
-        let lifecycle_safe = processes.iter().all(|process| {
-            process.started_at_epoch_seconds > 0 || matches!(process.pid, 0 | 4)
-        });
+        let lifecycle_safe = processes
+            .iter()
+            .all(|process| has_stable_process_identity(process));
         let message = (!lifecycle_safe)
             .then(|| "Lifecycle events are withheld because one or more process start times are unavailable.".to_string());
         Self {
@@ -137,7 +155,25 @@ mod tests {
             started_at_epoch_seconds: 0,
         };
 
-        let snapshot = ProcessSnapshot::complete(vec![idle, system]);
+        let mut csrss = ProcessInfo {
+            pid: 896,
+            parent_pid: None,
+            name: "csrss.exe".into(),
+            cpu_usage_percent: None,
+            memory_bytes: 0,
+            started_at_epoch_seconds: 0,
+        };
+        csrss.started_at_epoch_seconds = 0;
+        let registry = ProcessInfo {
+            pid: 164,
+            parent_pid: None,
+            name: "Registry".into(),
+            cpu_usage_percent: None,
+            memory_bytes: 0,
+            started_at_epoch_seconds: 0,
+        };
+
+        let snapshot = ProcessSnapshot::complete(vec![idle, system, csrss, registry]);
         assert!(snapshot.can_reconcile_lifecycle());
     }
 
