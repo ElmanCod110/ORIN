@@ -605,11 +605,14 @@ fn collect_wmi_hardware() -> WmiHardwareDetails {
 
 #[cfg(test)]
 mod tests {
-    use super::normalize_process_cpu;
+    use super::{normalize_process_cpu, validate_processor_group_count};
 
     #[test]
     fn cpu_counter_api_rejects_unsupported_processor_group_totals() {
-        assert_eq!(validate_processor_group_count(0), Err(super::CpuSourceError::ApiFailure));
+        assert_eq!(
+            validate_processor_group_count(0),
+            Err(super::CpuSourceError::ApiFailure)
+        );
         assert_eq!(validate_processor_group_count(64), Ok(()));
         assert_eq!(
             validate_processor_group_count(128),
