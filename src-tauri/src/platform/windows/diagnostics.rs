@@ -26,7 +26,7 @@ impl DiagnosticsCollectorState {
         #[cfg(target_os = "windows")]
         {
             self.last_attempt
-                .map_or(true, |last| last.elapsed() >= COLLECTION_INTERVAL)
+                .is_none_or(|last| last.elapsed() >= COLLECTION_INTERVAL)
         }
         #[cfg(not(target_os = "windows"))]
         {

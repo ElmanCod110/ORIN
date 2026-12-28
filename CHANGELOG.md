@@ -4,7 +4,7 @@
 
 - Replace the system-wide CPU estimate with Windows `GetSystemTimes` counter-delta measurement, monotonic intervals, processor-group safeguards, and stale-sample rejection.
 - Initialize sysinfo's logical-processor list before process refreshes and normalize process CPU using the same processor count sysinfo uses internally.
-- Verify process IDs both before and after detail refresh; retry one raced snapshot, withhold process CPU evidence after retries, and never update lifecycle baselines from incomplete snapshots.
+- Verify process IDs both before and after detail refresh; retry one raced snapshot, withhold process CPU evidence after retries, and never update lifecycle baselines from incomplete snapshots. Treat protected Windows kernel identities with unavailable creation times safely, and never attribute the synthetic Idle process as consuming CPU.
 - Track last complete process CPU and memory values to suppress routine Windows service and browser-child start/stop noise while retaining high-impact background process events.
 - Group process CPU observations with selected Windows System/Application diagnostic events around sustained CPU-pressure episodes; clarify that evidence strength is not causal confidence.
 - Add throttled, incremental Windows Event Log collection with channel-specific EventRecordID cursors, a persistent 24-hour query boundary, bounded pages, malformed-record protection, and path-sanitized crash summaries.

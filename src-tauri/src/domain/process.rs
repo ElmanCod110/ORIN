@@ -70,8 +70,8 @@ impl ProcessSamplingState {
 impl ProcessSnapshot {
     pub fn complete(processes: Vec<ProcessInfo>) -> Self {
         // Windows reserves PID 0 for the synthetic Idle process and PID 4 for
-        // System. sysinfo cannot open these protected identities for a creation
-        // timestamp, but their PIDs are fixed and are safe to track without one.
+        // System. Other protected Windows processes may also deny creation-time access.
+        // Their fixed kernel roles or protected identities are safe to track by PID/name.
         let lifecycle_safe = processes
             .iter()
             .all(|process| has_stable_process_identity(process));
