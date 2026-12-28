@@ -468,7 +468,9 @@ pub fn record_process_snapshot(
             }
 
             if let Some((_, old_started_at, old_name, old_parent_pid, old_cpu, old_memory)) =
-                previous.iter().find(|(pid, _, _, _, _, _)| *pid == process.pid)
+                previous
+                    .iter()
+                    .find(|(pid, _, _, _, _, _)| *pid == process.pid)
             {
                 let old_is_relevant = is_lifecycle_event_relevant(
                     old_name,
@@ -520,10 +522,7 @@ pub fn record_process_snapshot(
         }
 
         for (pid, started_at, name, parent_pid, cpu_usage_percent, memory_bytes) in &previous {
-            let current_pid = snapshot
-                .processes
-                .iter()
-                .any(|process| process.pid == *pid);
+            let current_pid = snapshot.processes.iter().any(|process| process.pid == *pid);
             if !current_pid
                 && initialized
                 && is_lifecycle_event_relevant(
@@ -888,7 +887,9 @@ mod tests {
             )
             .expect("stop event count");
         let active: i64 = connection
-            .query_row("SELECT COUNT(*) FROM active_processes", [], |row| row.get(0))
+            .query_row("SELECT COUNT(*) FROM active_processes", [], |row| {
+                row.get(0)
+            })
             .expect("active process count");
         assert_eq!(starts, 1);
         assert_eq!(stops, 0);
