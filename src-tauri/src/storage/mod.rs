@@ -282,7 +282,8 @@ pub fn record_snapshot(
             confirmation_samples: CPU_PRESSURE_CONFIRMATION_SAMPLES,
             event_kind: "cpu_pressure",
             event_title: "Sustained CPU pressure detected",
-            event_detail: "CPU utilization remained at or above 80% for five consecutive valid samples.",
+            event_detail:
+                "CPU utilization remained at or above 80% for five consecutive valid samples.",
         },
     )?;
     update_pressure_state(
@@ -295,7 +296,8 @@ pub fn record_snapshot(
             confirmation_samples: MEMORY_PRESSURE_CONFIRMATION_SAMPLES,
             event_kind: "memory_pressure",
             event_title: "Sustained memory pressure detected",
-            event_detail: "Memory utilization remained at or above 90% for three consecutive valid samples.",
+            event_detail:
+                "Memory utilization remained at or above 90% for three consecutive valid samples.",
         },
     )?;
 
