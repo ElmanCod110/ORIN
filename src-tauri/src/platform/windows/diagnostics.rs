@@ -350,3 +350,116 @@ fn classify_event(
         result.3,
     ))
 }
+
+#[cfg(all(test, target_os = "windows"))]
+mod tests {
+    use super::*;
+    use std::collections::BTreeMap;
+
+    fn data(values: &[(&str, &str)]) -> BTreeMap<String, String> {
+        values
+            .iter()
+            .map(|(key, value)| ((*key).to_string(), (*value).to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn classifies_display_driver_recovery_without_claiming_root_cause() {
+        let classified = classify_event("Display", 4101, &BTreeMap::new())
+            .expect("display event should be classified");
+        assert_eq!(classified.0, "display_driver_recovery");
+        assert!(classified.3.contains("does not by itself establish the cause"));
+    }
+
+    #[test]
+    fn recognizes_only_exact_graphics_live_kernel_event_codes() {
+        let graphics = classify_event(
+            "Windows Error Reporting",
+            1001,
+            &data(&[("EventName", "LiveKernelEvent"), ("P1", "0x141")]),
+        )
+        .expect("known graphics event");
+        assert_eq!(graphics.0, "graphics_live_kernel_event");
+
+        let near_match = classify_event(
+            "Windows Error Reporting",
+            1001,
+            &data(&[("EventName", "LiveKernelEvent"), ("P1", "1141")]),
+        )
+        .expect("unknown LiveKernelEvent remains contextual");
+        assert_eq!(near_match.0, "windows_error_report");
+    }
+
+    #[test]
+    fn classifies_whea_component_and_critical_severity() {
+        let classified = classify_event(
+            "Microsoft-Windows-WHEA-Logger",
+            18,
+            &data(&[("ErrorType", "Cache Hierarchy Error")]),
+        )
+        .expect("WHEA event");
+        assert_eq!(classified.0, "hardware_error");
+        assert_eq!(classified.1, "critical");
+        assert!(classified.3.contains("Cache Hierarchy Error"));
+    }
+
+    #[test]
+    fn parser_advances_over_unclassified_records_but_stores_only_relevant_events() {
+        let xml = r#"<Events>
+            <Event><System>
+                <Provider Name="Unrelated Provider"/>
+                <EventID>9999</EventID>
+                <EventRecordID>100</EventRecordID>
+                <TimeCreated SystemTime="2026-12-27T10:00:00.000Z"/>
+            </System></Event>
+            <Event><System>
+                <Provider Name="Display"/>
+                <EventID>4101</EventID>
+                <EventRecordID>101</EventRecordID>
+                <TimeCreated SystemTime="2026-12-27T10:00:01.000Z"/>
+            </System></Event>
+        </Events>"#;
+
+        let batch = parse_event_xml("System", xml).expect("parse event batch");
+        assert_eq!(batch.record_count, 2);
+        assert_eq!(batch.max_record_id, Some(101));
+        assert_eq!(batch.events.len(), 1);
+        assert_eq!(batch.events[0].channel, "System");
+        assert_eq!(batch.events[0].record_id, 101);
+    }
+
+    #[test]
+    fn malformed_event_xml_is_rejected_so_the_cursor_cannot_advance() {
+        assert!(parse_event_xml("System", "<Events><Event>").is_err());
+    }
+
+    #[test]
+    fn event_query_uses_independent_channel_and_record_cursor() {
+        let system_query = build_query("System", 123);
+        assert!(system_query.contains("EventRecordID > 123"));
+        assert!(system_query.contains("EventID=4101"));
+
+        let application_query = build_query("Application", 0);
+        assert!(application_query.contains("EventID=1000"));
+        assert!(application_query.contains("TimeCreated"));
+        assert!(!application_query.contains("EventRecordID >"));
+    }
+
+    #[test]
+    fn application_crash_summary_omits_file_paths_and_unrelated_payloads() {
+        let classified = classify_event(
+            "Application Error",
+            1000,
+            &data(&[
+                ("AppName", "game.exe"),
+                ("ModuleName", "graphics.dll"),
+                ("AppPath", "C:\\Users\\Example\\game.exe"),
+            ]),
+        )
+        .expect("application crash");
+        assert_eq!(classified.0, "application_crash");
+        assert!(classified.3.contains("game.exe"));
+        assert!(classified.3.contains("graphics.dll"));
+        assert!(!classified.3.contains("C:\\Users"));
+    }
+}
