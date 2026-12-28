@@ -1,6 +1,6 @@
 use crate::domain::diagnostics::WindowsDiagnosticEvent;
 use rusqlite::{params, Connection, OptionalExtension, Result, Transaction};
-use std::{collections::HashMap, path::Path};
+use std::{collections::HashMap, path::Path, time::Duration};
 
 const INITIAL_SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -66,10 +66,20 @@ INSERT OR IGNORE INTO schema_migrations(version) VALUES (2);
 
 pub fn initialize(path: &Path) -> Result<Connection> {
     let mut connection = Connection::open(path)?;
+    connection.busy_timeout(Duration::from_secs(3))?;
     connection.pragma_update(None, "journal_mode", "WAL")?;
+    connection.pragma_update(None, "synchronous", "NORMAL")?;
     connection.pragma_update(None, "foreign_keys", "ON")?;
     connection.execute_batch(INITIAL_SCHEMA)?;
     apply_migrations(&mut connection)?;
+    Ok(connection)
+}
+
+pub fn open_existing(path: &Path) -> Result<Connection> {
+    let connection = Connection::open(path)?;
+    connection.busy_timeout(Duration::from_secs(3))?;
+    connection.pragma_update(None, "synchronous", "NORMAL")?;
+    connection.pragma_update(None, "foreign_keys", "ON")?;
     Ok(connection)
 }
 
@@ -628,6 +638,31 @@ mod tests {
             memory_bytes: 1024,
             started_at_epoch_seconds: 1000 + pid as u64,
         }
+    }
+
+    #[test]
+    fn diagnostics_connection_can_read_and_write_alongside_primary_connection() {
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let path = directory.path().join("shared.sqlite3");
+        let primary = initialize(&path).expect("initialize primary connection");
+        let diagnostics = open_existing(&path).expect("open diagnostics connection");
+
+        record_snapshot(
+            &primary,
+            "2026-12-27T10:00:00Z",
+            Some(42.0),
+            16_000,
+            8_000,
+            Some(50.0),
+            24,
+        )
+        .expect("write from primary connection");
+        let count: i64 = diagnostics
+            .query_row("SELECT COUNT(*) FROM telemetry_samples", [], |row| {
+                row.get(0)
+            })
+            .expect("read from diagnostics connection");
+        assert_eq!(count, 1);
     }
 
     #[test]

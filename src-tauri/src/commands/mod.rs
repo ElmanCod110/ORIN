@@ -252,16 +252,26 @@ pub struct IntelligenceFeed {
 
 #[tauri::command]
 pub fn get_intelligence_feed(state: State<'_, AppState>) -> Result<IntelligenceFeed, String> {
+    let diagnostics_status = {
+        let mut diagnostics_state = state
+            .diagnostics
+            .lock()
+            .map_err(|_| "Windows diagnostics collector is unavailable".to_string())?;
+        if diagnostics_state.should_collect() {
+            match crate::storage::open_existing(&state.database_path) {
+                Ok(diagnostics_database) => {
+                    windows::diagnostics::collect(&diagnostics_database, &mut diagnostics_state)
+                }
+                Err(_) => diagnostics_state.report_unavailable(),
+            }
+        } else {
+            diagnostics_state.status()
+        }
+    };
     let database = state
         .database
         .lock()
         .map_err(|_| "Intelligence database is unavailable".to_string())?;
-    let mut diagnostics_state = state
-        .diagnostics
-        .lock()
-        .map_err(|_| "Windows diagnostics collector is unavailable".to_string())?;
-    let diagnostics_status = windows::diagnostics::collect(&database, &mut diagnostics_state);
-    drop(diagnostics_state);
     let mut statement = database.prepare(
         "SELECT id, occurred_at, kind, title, detail, process_pid, severity FROM intelligence_events ORDER BY id DESC LIMIT 100"
     )

@@ -21,6 +21,50 @@ pub struct DiagnosticsCollectorState {
     last_status: String,
 }
 
+impl DiagnosticsCollectorState {
+    pub fn should_collect(&self) -> bool {
+        #[cfg(target_os = "windows")]
+        {
+            self.last_attempt
+                .map_or(true, |last| last.elapsed() >= COLLECTION_INTERVAL)
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            false
+        }
+    }
+
+    pub fn status(&self) -> String {
+        #[cfg(target_os = "windows")]
+        {
+            if self.last_status.is_empty() {
+                "Windows diagnostics have not been collected yet.".to_string()
+            } else {
+                self.last_status.clone()
+            }
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            "Windows Event Log diagnostics are unsupported on this platform.".to_string()
+        }
+    }
+
+    pub fn report_unavailable(&mut self) -> String {
+        #[cfg(target_os = "windows")]
+        {
+            self.last_attempt = Some(Instant::now());
+            self.last_status =
+                "Windows diagnostics unavailable (local database is busy or inaccessible)."
+                    .to_string();
+            self.last_status.clone()
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            "Windows Event Log diagnostics are unsupported on this platform.".to_string()
+        }
+    }
+}
+
 #[cfg(target_os = "windows")]
 #[derive(Debug, Default)]
 struct ParsedBatch {
@@ -31,11 +75,8 @@ struct ParsedBatch {
 
 #[cfg(target_os = "windows")]
 pub fn collect(connection: &Connection, state: &mut DiagnosticsCollectorState) -> String {
-    if state
-        .last_attempt
-        .is_some_and(|last| last.elapsed() < COLLECTION_INTERVAL)
-    {
-        return state.last_status.clone();
+    if !state.should_collect() {
+        return state.status();
     }
     state.last_attempt = Some(Instant::now());
     let system = collect_channel(connection, "System", "windows_diagnostics_system_cursor");

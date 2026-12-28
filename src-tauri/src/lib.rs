@@ -6,11 +6,12 @@ mod storage;
 use crate::domain::{cpu::CpuUsageTracker, process::ProcessSamplingState};
 use crate::platform::windows::diagnostics::DiagnosticsCollectorState;
 use rusqlite::Connection;
-use std::sync::Mutex;
+use std::{path::PathBuf, sync::Mutex};
 use sysinfo::System;
 use tauri::Manager;
 
 pub struct AppState {
+    pub database_path: PathBuf,
     pub system: Mutex<System>,
     pub cpu: Mutex<CpuUsageTracker>,
     pub process_sampling: Mutex<ProcessSamplingState>,
@@ -23,9 +24,11 @@ pub fn run() {
         .setup(|app| {
             let app_data_dir = app.path().app_data_dir()?;
             std::fs::create_dir_all(&app_data_dir)?;
-            let database = storage::initialize(&app_data_dir.join("orin.sqlite3"))
-                .map_err(std::io::Error::other)?;
+            let database_path = app_data_dir.join("orin.sqlite3");
+            let database =
+                storage::initialize(&database_path).map_err(std::io::Error::other)?;
             app.manage(AppState {
+                database_path,
                 system: Mutex::new(System::new()),
                 cpu: Mutex::new(CpuUsageTracker::default()),
                 process_sampling: Mutex::new(ProcessSamplingState::default()),
