@@ -118,11 +118,16 @@ fn build_query(channel: &str, cursor: u64) -> String {
         "System" => "EventID=41 or EventID=109 or EventID=4101 or EventID=1 or EventID=17 or EventID=18 or EventID=19 or EventID=20 or EventID=47 or EventID=7000 or EventID=7001 or EventID=7023 or EventID=7024 or EventID=7031 or EventID=7034",
         _ => "EventID=1000 or EventID=1001 or EventID=1002",
     };
-    if cursor == 0 {
-        format!("*[System[({event_ids}) and TimeCreated[timediff(@SystemTime) <= {LOOKBACK_MS}]]]")
+    let cursor_filter = if cursor == 0 {
+        String::new()
     } else {
-        format!("*[System[({event_ids}) and EventRecordID > {cursor}]]")
-    }
+        format!(" and EventRecordID > {cursor}")
+    };
+    // Keep the 24-hour boundary on incremental pages too. Without it, a large
+    // initial backlog could cause later pages to ingest arbitrarily old events.
+    format!(
+        "*[System[({event_ids}){cursor_filter} and TimeCreated[timediff(@SystemTime) <= {LOOKBACK_MS}]]]"
+    )
 }
 
 #[cfg(target_os = "windows")]
@@ -141,15 +146,17 @@ fn run_wevtutil_query(channel: &str, query: &str) -> Result<String, String> {
         .creation_flags(CREATE_NO_WINDOW)
         .output()
         .map_err(|_| "Windows Event Log utility could not be started".to_string())?;
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    if stdout.to_ascii_lowercase().contains("no events were found")
+        || stderr.to_ascii_lowercase().contains("no events were found")
+    {
+        return Ok(String::new());
+    }
     if !output.status.success() {
         return Err("Windows Event Log query failed".to_string());
     }
-    let xml = String::from_utf8_lossy(&output.stdout).into_owned();
-    if xml.contains("No events were found") {
-        Ok(String::new())
-    } else {
-        Ok(xml)
-    }
+    Ok(stdout.into_owned())
 }
 
 #[cfg(target_os = "windows")]
@@ -161,13 +168,23 @@ fn read_latest_record_id(channel: &str) -> Result<u64, String> {
         .creation_flags(CREATE_NO_WINDOW)
         .output()
         .map_err(|_| "Windows Event Log utility could not be started".to_string())?;
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    if stdout.to_ascii_lowercase().contains("no events were found")
+        || stderr.to_ascii_lowercase().contains("no events were found")
+        || stdout.trim().is_empty()
+    {
+        if output.status.success()
+            || stdout.to_ascii_lowercase().contains("no events were found")
+            || stderr.to_ascii_lowercase().contains("no events were found")
+        {
+            return Ok(0);
+        }
+    }
     if !output.status.success() {
         return Err("Unable to read the latest Windows Event Log record".to_string());
     }
-    let xml = String::from_utf8_lossy(&output.stdout);
-    if xml.contains("No events were found") || xml.trim().is_empty() {
-        return Ok(0);
-    }
+    let xml = stdout;
     let document = roxmltree::Document::parse(&xml)
         .map_err(|_| "Windows returned invalid Event Log XML".to_string())?;
     document
@@ -443,6 +460,10 @@ mod tests {
         assert!(application_query.contains("EventID=1000"));
         assert!(application_query.contains("TimeCreated"));
         assert!(!application_query.contains("EventRecordID >"));
+
+        let incremental_query = build_query("Application", 456);
+        assert!(incremental_query.contains("EventRecordID > 456"));
+        assert!(incremental_query.contains("TimeCreated"));
     }
 
     #[test]
