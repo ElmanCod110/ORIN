@@ -294,6 +294,9 @@ pub fn collect_system_details(
     cpu_tracker: &mut CpuUsageTracker,
 ) -> SystemDetails {
     // Detailed inventory is on-demand; it never runs on the one-second overview timer.
+    if system.cpus().is_empty() {
+        system.refresh_cpu_list(CpuRefreshKind::nothing());
+    }
     system.refresh_cpu_all();
     // Details and resource-inspector reads must not consume the dashboard sampling
     // baseline. They reuse a recent dashboard reading or report it unavailable.
