@@ -37,17 +37,23 @@ Automated tests cover arithmetic, first-sample behavior, zero elapsed time, coun
 
 Process CPU samples are normalized by the number of logical processors because sysinfo's per-process CPU percentage can exceed 100% on multicore machines. Invalid, non-finite, negative, or out-of-range readings are unavailable and are not persisted as zero.
 
-While the Processes page is visible, ORIN also samples system CPU telemetry so the system and process observations overlap in time. Only the eight highest valid process readings at or above 1% of total machine capacity are retained per complete process snapshot, together with the actual process sampling interval and PID/start-time identity. Process evidence is bounded to the latest 20,000 rows.
+System CPU and memory telemetry are sampled once per second while the ORIN window is visible, regardless of which main page is open. Sampling pauses while the window is hidden and resumes with a fresh CPU baseline after a long gap. Details and resource-inspector reads reuse a recent dashboard CPU sample; they do not consume or reset the dashboard counter baseline.
 
-A CPU-pressure correlation is emitted only when a recent process sample overlaps the five-second window before a sustained system CPU-pressure episode. Confidence is an evidence rubric, not a probability:
-- High: at least 35% total-machine CPU contribution, sample no more than 2 seconds old, and interval no longer than 3 seconds.
+Process enumeration runs only while the Processes page is active. Before the first process refresh, ORIN initializes sysinfo's logical-processor list; sysinfo uses that same list to scale per-process CPU values. The reported process percentage is divided by that exact count to obtain total-machine capacity. The first process refresh is a baseline only. Process CPU is withheld when the refresh interval is shorter than 200 ms, longer than 5 seconds, or follows a retry that may have produced inconsistent per-process baselines.
+
+Only the eight highest valid process readings at or above 1% of total machine capacity are retained per complete process snapshot, together with the actual process sampling interval and PID/start-time identity. Process evidence is bounded to the latest 20,000 rows.
+
+Lifecycle events are quieter than the raw process list. Routine Windows service, shell-helper, and browser child-process churn is suppressed from the event timeline, while the full process inventory remains visible. A normally filtered background process is still reported if its last complete sample showed at least 5% CPU or 256 MiB of working-set memory. Browser root processes remain eligible; low-impact child processes of the same browser family are filtered. The active-process baseline is updated even when an event is suppressed, so filtering does not cause later false stop events.
+
+A CPU-pressure correlation groups evidence around a sustained pressure episode. Process samples are considered only when they are recent (within five seconds before the episode record), complete, finite, and measured over 200 ms to 5 seconds. Evidence strength is a threshold rubric, not a probability or a confidence that a process caused the incident:
+- Strong: at least 35% total-machine CPU contribution, sample no more than 2 seconds old, and interval no longer than 3 seconds.
 - Moderate: at least 20% contribution, sample no more than 3 seconds old, and interval no longer than 5 seconds.
-- Low: at least 5% contribution and sample no more than 5 seconds old.
+- Limited: at least 5% contribution and sample no more than 5 seconds old.
 
-The explanation explicitly states that measurable CPU contribution is not proof of causation. If no qualifying process sample exists, ORIN reports insufficient evidence rather than inventing a process association.
+Selected Windows diagnostic events within two minutes before or after a pressure record are added as contextual evidence. They do not increase process-attribution strength and are never presented as proof of causation. If neither a qualifying process sample nor a selected diagnostic event exists, ORIN reports insufficient evidence rather than inventing a relationship.
 
 ## Windows Event Log diagnostics
 
-The Windows diagnostics collector queries only selected event identifiers from the System and Application channels. It runs on demand from the Insights page, is throttled to one collection attempt per channel every 120 seconds, and uses independent EventRecordID cursors. It reads at most five 100-record pages per channel per attempt and retains only classified summaries and a small set of non-path fields. The raw XML and unrelated application payloads are not stored.
+The Windows diagnostics collector queries only selected event identifiers from the System and Application channels. It is refreshed from the Insights page but actual collection is throttled to one attempt per channel every 120 seconds. System and Application use independent EventRecordID cursors. Each attempt reads at most five 100-record pages per channel and keeps the 24-hour lookback boundary on both initial and incremental queries. The collector stores classified summaries and a small set of non-path fields; raw XML and unrelated application payloads are not retained.
 
-The collector tracks log resets by comparing the latest EventRecordID with the saved per-channel cursor. Access failures are reported as unavailable; they do not advance that channel's cursor. A display-driver recovery, WHEA record, LiveKernelEvent, application crash, or service failure is diagnostic evidence, not an automatic root-cause conclusion.
+The collector detects log resets by comparing the latest EventRecordID with the saved per-channel cursor. Malformed XML, missing timestamps, access failures, and Event Log errors do not advance that channel's cursor. EventRecordIDs are unique only within a channel, so database uniqueness is channel-scoped. A display-driver recovery, WHEA record, LiveKernelEvent, application crash, or service failure is diagnostic evidence, not an automatic root-cause conclusion.
