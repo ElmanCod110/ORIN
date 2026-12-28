@@ -793,4 +793,80 @@ mod tests {
             .expect("start count");
         assert_eq!(started, 1);
     }
+    #[test]
+    fn windows_event_record_ids_are_scoped_to_their_channel() {
+        let connection = Connection::open_in_memory().expect("database");
+        connection.execute_batch(INITIAL_SCHEMA).expect("schema");
+
+        let system_event = WindowsDiagnosticEvent {
+            channel: "System".into(),
+            record_id: 77,
+            occurred_at: "2026-12-27T10:00:00Z".into(),
+            provider: "Display".into(),
+            event_id: 4101,
+            kind: "display_driver_recovery".into(),
+            severity: "warning".into(),
+            summary: "Display driver recovery".into(),
+            detail: "System channel event".into(),
+        };
+        let application_event = WindowsDiagnosticEvent {
+            channel: "Application".into(),
+            record_id: 77,
+            occurred_at: "2026-12-27T10:00:01Z".into(),
+            provider: "Application Error".into(),
+            event_id: 1000,
+            kind: "application_crash".into(),
+            severity: "warning".into(),
+            summary: "Application crash".into(),
+            detail: "Application channel event".into(),
+        };
+
+        record_windows_diagnostics(&connection, "System", &[system_event], 101)
+            .expect("store System event");
+        record_windows_diagnostics(&connection, "Application", &[application_event], 202)
+            .expect("store Application event");
+
+        let count: i64 = connection
+            .query_row("SELECT COUNT(*) FROM windows_diagnostic_events", [], |row| {
+                row.get(0)
+            })
+            .expect("diagnostic count");
+        assert_eq!(count, 2);
+        assert_eq!(
+            read_collector_cursor(&connection, "windows_diagnostics_system_cursor")
+                .expect("System cursor"),
+            101
+        );
+        assert_eq!(
+            read_collector_cursor(&connection, "windows_diagnostics_application_cursor")
+                .expect("Application cursor"),
+            202
+        );
+    }
+
+    #[test]
+    fn unknown_diagnostics_channel_is_rejected_without_persisting_events() {
+        let connection = Connection::open_in_memory().expect("database");
+        connection.execute_batch(INITIAL_SCHEMA).expect("schema");
+        let event = WindowsDiagnosticEvent {
+            channel: "Security".into(),
+            record_id: 1,
+            occurred_at: "2026-12-27T10:00:00Z".into(),
+            provider: "Unknown".into(),
+            event_id: 1,
+            kind: "unknown".into(),
+            severity: "info".into(),
+            summary: "Unknown".into(),
+            detail: "Unknown".into(),
+        };
+
+        assert!(record_windows_diagnostics(&connection, "Security", &[event], 1).is_err());
+        let count: i64 = connection
+            .query_row("SELECT COUNT(*) FROM windows_diagnostic_events", [], |row| {
+                row.get(0)
+            })
+            .expect("diagnostic count");
+        assert_eq!(count, 0);
+    }
+
 }
