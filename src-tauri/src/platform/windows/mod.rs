@@ -210,7 +210,7 @@ pub fn collect_all_processes(
             Ok(ids) if !ids.is_empty() => {
                 had_successful_enumeration = true;
                 ids
-            },
+            }
             Ok(_) => {
                 last_error = "Windows returned an empty process list".to_string();
                 continue;
