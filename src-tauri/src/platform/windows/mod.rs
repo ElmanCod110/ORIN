@@ -256,7 +256,8 @@ pub fn collect_all_processes(
         let after_ids = match enumerate_process_ids() {
             Ok(ids) => ids,
             Err(error) => {
-                last_error = format!("Unable to verify the process snapshot after refresh: {error}");
+                last_error =
+                    format!("Unable to verify the process snapshot after refresh: {error}");
                 continue;
             }
         };
