@@ -1,6 +1,6 @@
 use crate::domain::diagnostics::WindowsDiagnosticEvent;
 use rusqlite::{params, Connection, OptionalExtension, Result, Transaction};
-use std::path::Path;
+use std::{collections::HashMap, path::Path};
 
 const INITIAL_SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -128,6 +128,15 @@ fn apply_migrations(connection: &mut Connection) -> Result<()> {
                 ON windows_diagnostic_events(kind, occurred_at DESC);",
         )?;
         tx.execute("INSERT INTO schema_migrations(version) VALUES (5)", [])?;
+        tx.commit()?;
+    }
+    if current_version < 6 {
+        let tx = connection.transaction()?;
+        tx.execute_batch(
+            "ALTER TABLE active_processes ADD COLUMN last_cpu_usage_percent REAL;
+             ALTER TABLE active_processes ADD COLUMN memory_bytes INTEGER NOT NULL DEFAULT 0;",
+        )?;
+        tx.execute("INSERT INTO schema_migrations(version) VALUES (6)", [])?;
         tx.commit()?;
     }
     Ok(())
@@ -330,6 +339,79 @@ fn update_pressure_state(
     Ok(())
 }
 
+const LIFECYCLE_HIGH_CPU_PERCENT: f32 = 5.0;
+const LIFECYCLE_HIGH_MEMORY_BYTES: u64 = 256 * 1024 * 1024;
+
+fn is_background_process_name(name: &str) -> bool {
+    [
+        "svchost.exe",
+        "searchprotocolhost.exe",
+        "searchfilterhost.exe",
+        "searchindexer.exe",
+        "wudfhost.exe",
+        "runtimebroker.exe",
+        "backgroundtaskhost.exe",
+        "dllhost.exe",
+        "conhost.exe",
+        "fontdrvhost.exe",
+        "taskhostw.exe",
+        "sihost.exe",
+        "ctfmon.exe",
+        "shellexperiencehost.exe",
+        "startmenuexperiencehost.exe",
+        "textinputhost.exe",
+        "wmiprvse.exe",
+        "audiodg.exe",
+        "spoolsv.exe",
+        "services.exe",
+        "lsass.exe",
+        "wininit.exe",
+        "winlogon.exe",
+        "csrss.exe",
+        "smss.exe",
+        "dwm.exe",
+        "registry",
+        "system",
+        "memory compression",
+        "secure system",
+        "system idle process",
+    ]
+    .iter()
+    .any(|candidate| name.eq_ignore_ascii_case(candidate))
+}
+
+fn is_browser_process_name(name: &str) -> bool {
+    [
+        "chrome.exe",
+        "msedge.exe",
+        "firefox.exe",
+        "brave.exe",
+        "opera.exe",
+        "vivaldi.exe",
+    ]
+    .iter()
+    .any(|candidate| name.eq_ignore_ascii_case(candidate))
+}
+
+fn is_lifecycle_event_relevant(
+    name: &str,
+    parent_pid: Option<u32>,
+    cpu_usage_percent: Option<f32>,
+    memory_bytes: u64,
+    process_names: &HashMap<u32, String>,
+) -> bool {
+    let is_browser_child = is_browser_process_name(name)
+        && parent_pid
+            .and_then(|pid| process_names.get(&pid))
+            .is_some_and(|parent_name| parent_name.eq_ignore_ascii_case(name));
+    let is_background = is_background_process_name(name) || is_browser_child;
+    let is_high_impact = cpu_usage_percent
+        .is_some_and(|usage| usage.is_finite() && usage >= LIFECYCLE_HIGH_CPU_PERCENT)
+        || memory_bytes >= LIFECYCLE_HIGH_MEMORY_BYTES;
+
+    !is_background || is_high_impact
+}
+
 pub fn record_process_snapshot(
     connection: &Connection,
     observed_at: &str,
@@ -349,49 +431,87 @@ pub fn record_process_snapshot(
             [],
             |row| row.get(0),
         )?;
-        let mut statement = tx.prepare("SELECT pid, started_at, name FROM active_processes")?;
+        let mut statement = tx.prepare(
+            "SELECT pid, started_at, name, parent_pid, last_cpu_usage_percent, memory_bytes
+             FROM active_processes",
+        )?;
         let previous = statement
             .query_map([], |row| {
                 Ok((
                     row.get::<_, u32>(0)?,
                     row.get::<_, u64>(1)?,
                     row.get::<_, String>(2)?,
+                    row.get::<_, Option<u32>>(3)?,
+                    row.get::<_, Option<f32>>(4)?,
+                    row.get::<_, u64>(5)?,
                 ))
             })?
             .collect::<Result<Vec<_>>>()?;
         drop(statement);
 
+        let previous_names = previous
+            .iter()
+            .map(|(pid, _, name, _, _, _)| (*pid, name.clone()))
+            .collect::<HashMap<_, _>>();
+        let current_names = snapshot
+            .processes
+            .iter()
+            .map(|process| (process.pid, process.name.clone()))
+            .collect::<HashMap<_, _>>();
+
         for process in &snapshot.processes {
-            let same_identity = previous.iter().any(|(pid, started_at, _)| {
+            let same_identity = previous.iter().any(|(pid, started_at, _, _, _, _)| {
                 *pid == process.pid && *started_at == process.started_at_epoch_seconds
             });
             if same_identity || !initialized {
                 continue;
             }
 
-            if let Some((_, old_started_at, old_name)) =
-                previous.iter().find(|(pid, _, _)| *pid == process.pid)
+            if let Some((_, old_started_at, old_name, old_parent_pid, old_cpu, old_memory)) =
+                previous.iter().find(|(pid, _, _, _, _, _)| *pid == process.pid)
             {
-                tx.execute(
-                    "INSERT INTO intelligence_events(occurred_at,kind,title,detail,process_pid,process_started_at,severity) VALUES (?1,'process_pid_reused',?2,?3,?4,?5,'info')",
-                    params![
-                        observed_at,
-                        format!("Process identity changed for PID {}", process.pid),
-                        format!(
-                            "PID {} previously belonged to {} (start time {}). It now belongs to {} (start time {}). The old and new processes are treated as different identities.",
-                            process.pid, old_name, old_started_at, process.name, process.started_at_epoch_seconds
-                        ),
-                        process.pid,
-                        process.started_at_epoch_seconds
-                    ],
-                )?;
-            } else {
+                let old_is_relevant = is_lifecycle_event_relevant(
+                    old_name,
+                    *old_parent_pid,
+                    *old_cpu,
+                    *old_memory,
+                    &previous_names,
+                );
+                let new_is_relevant = is_lifecycle_event_relevant(
+                    &process.name,
+                    process.parent_pid,
+                    process.cpu_usage_percent,
+                    process.memory_bytes,
+                    &current_names,
+                );
+                if old_is_relevant || new_is_relevant {
+                    tx.execute(
+                        "INSERT INTO intelligence_events(occurred_at,kind,title,detail,process_pid,process_started_at,severity) VALUES (?1,'process_pid_reused',?2,?3,?4,?5,'info')",
+                        params![
+                            observed_at,
+                            format!("Process identity changed for PID {}", process.pid),
+                            format!(
+                                "PID {} previously belonged to {} (start time {}). It now belongs to {} (start time {}). The old and new processes are treated as different identities.",
+                                process.pid, old_name, old_started_at, process.name, process.started_at_epoch_seconds
+                            ),
+                            process.pid,
+                            process.started_at_epoch_seconds
+                        ],
+                    )?;
+                }
+            } else if is_lifecycle_event_relevant(
+                &process.name,
+                process.parent_pid,
+                process.cpu_usage_percent,
+                process.memory_bytes,
+                &current_names,
+            ) {
                 tx.execute(
                     "INSERT INTO intelligence_events(occurred_at,kind,title,detail,process_pid,process_started_at,severity) VALUES (?1,'process_started',?2,?3,?4,?5,'info')",
                     params![
                         observed_at,
                         format!("{} started", process.name),
-                        format!("{} (PID {}) appeared in a complete process snapshot.", process.name, process.pid),
+                        format!("{} (PID {}) appeared in a complete Windows process snapshot.", process.name, process.pid),
                         process.pid,
                         process.started_at_epoch_seconds
                     ],
@@ -399,12 +519,21 @@ pub fn record_process_snapshot(
             }
         }
 
-        for (pid, started_at, name) in &previous {
+        for (pid, started_at, name, parent_pid, cpu_usage_percent, memory_bytes) in &previous {
             let current_pid = snapshot
                 .processes
                 .iter()
-                .find(|process| process.pid == *pid);
-            if current_pid.is_none() && initialized {
+                .any(|process| process.pid == *pid);
+            if !current_pid
+                && initialized
+                && is_lifecycle_event_relevant(
+                    name,
+                    *parent_pid,
+                    *cpu_usage_percent,
+                    *memory_bytes,
+                    &previous_names,
+                )
+            {
                 tx.execute(
                     "INSERT INTO intelligence_events(occurred_at,kind,title,detail,process_pid,process_started_at,severity) VALUES (?1,'process_stopped',?2,?3,?4,?5,'info')",
                     params![
@@ -421,12 +550,14 @@ pub fn record_process_snapshot(
         tx.execute("DELETE FROM active_processes", [])?;
         for process in &snapshot.processes {
             tx.execute(
-                "INSERT OR REPLACE INTO active_processes(pid,started_at,name,parent_pid) VALUES (?1,?2,?3,?4)",
+                "INSERT OR REPLACE INTO active_processes(pid,started_at,name,parent_pid,last_cpu_usage_percent,memory_bytes) VALUES (?1,?2,?3,?4,?5,?6)",
                 params![
                     process.pid,
                     process.started_at_epoch_seconds,
                     process.name,
-                    process.parent_pid
+                    process.parent_pid,
+                    process.cpu_usage_percent,
+                    process.memory_bytes
                 ],
             )?;
         }
@@ -482,6 +613,13 @@ mod tests {
     use crate::domain::process::{ProcessInfo, ProcessSnapshot};
     use tempfile::tempdir;
 
+    fn test_connection() -> Connection {
+        let mut connection = Connection::open_in_memory().expect("database");
+        connection.execute_batch(INITIAL_SCHEMA).expect("schema");
+        apply_migrations(&mut connection).expect("apply test migrations");
+        connection
+    }
+
     fn process(pid: u32, name: &str) -> ProcessInfo {
         ProcessInfo {
             pid,
@@ -505,13 +643,12 @@ mod tests {
                 row.get(0)
             })
             .expect("read migration version");
-        assert_eq!(version, 5);
+        assert_eq!(version, 6);
     }
 
     #[test]
     fn records_pressure_only_after_sustained_samples_and_once_per_episode() {
-        let connection = Connection::open_in_memory().expect("database");
-        connection.execute_batch(INITIAL_SCHEMA).expect("schema");
+        let connection = test_connection();
         for index in 0..4 {
             record_snapshot(
                 &connection,
@@ -596,8 +733,7 @@ mod tests {
 
     #[test]
     fn unavailable_telemetry_does_not_claim_pressure_recovery() {
-        let connection = Connection::open_in_memory().expect("database");
-        connection.execute_batch(INITIAL_SCHEMA).expect("schema");
+        let connection = test_connection();
         for index in 0..3 {
             record_snapshot(
                 &connection,
@@ -651,8 +787,7 @@ mod tests {
 
     #[test]
     fn stores_only_valid_process_cpu_evidence_with_a_measured_interval() {
-        let connection = Connection::open_in_memory().expect("database");
-        connection.execute_batch(INITIAL_SCHEMA).expect("schema");
+        let connection = test_connection();
         let mut active = process(10, "renderer.exe");
         active.cpu_usage_percent = Some(12.5);
         let mut unavailable = process(11, "unknown.exe");
@@ -682,8 +817,7 @@ mod tests {
 
     #[test]
     fn first_or_invalid_process_cpu_samples_are_not_stored_as_evidence() {
-        let connection = Connection::open_in_memory().expect("database");
-        connection.execute_batch(INITIAL_SCHEMA).expect("schema");
+        let connection = test_connection();
         let mut process = process(10, "renderer.exe");
         process.cpu_usage_percent = Some(88.0);
         let first_sample = ProcessSnapshot::complete(vec![process.clone()]);
@@ -709,9 +843,91 @@ mod tests {
     }
 
     #[test]
+    fn low_signal_background_churn_is_filtered_without_losing_the_baseline() {
+        let connection = test_connection();
+        let explorer = process(1, "explorer.exe");
+        let mut browser = process(10, "chrome.exe");
+        browser.parent_pid = Some(1);
+        let mut browser_child = process(11, "chrome.exe");
+        browser_child.parent_pid = Some(10);
+        let background = vec![
+            process(12, "svchost.exe"),
+            process(13, "SearchProtocolHost.exe"),
+            process(14, "WUDFHost.exe"),
+        ];
+        let mut initial = vec![explorer.clone(), browser.clone(), browser_child];
+        initial.extend(background);
+        record_process_snapshot(
+            &connection,
+            "2026-12-27T10:00:00Z",
+            &ProcessSnapshot::complete(initial),
+        )
+        .expect("baseline");
+
+        let mut game = process(20, "game.exe");
+        game.parent_pid = Some(1);
+        record_process_snapshot(
+            &connection,
+            "2026-12-27T10:00:02Z",
+            &ProcessSnapshot::complete(vec![explorer, browser, game]),
+        )
+        .expect("reconcile changed process set");
+
+        let starts: i64 = connection
+            .query_row(
+                "SELECT COUNT(*) FROM intelligence_events WHERE kind='process_started'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("start event count");
+        let stops: i64 = connection
+            .query_row(
+                "SELECT COUNT(*) FROM intelligence_events WHERE kind='process_stopped'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("stop event count");
+        let active: i64 = connection
+            .query_row("SELECT COUNT(*) FROM active_processes", [], |row| row.get(0))
+            .expect("active process count");
+        assert_eq!(starts, 1);
+        assert_eq!(stops, 0);
+        assert_eq!(active, 3);
+    }
+
+    #[test]
+    fn high_impact_background_processes_are_not_silently_filtered() {
+        let connection = test_connection();
+        let mut service_host = process(12, "svchost.exe");
+        service_host.cpu_usage_percent = Some(35.0);
+        service_host.memory_bytes = 300 * 1024 * 1024;
+        record_process_snapshot(
+            &connection,
+            "2026-12-27T10:00:00Z",
+            &ProcessSnapshot::complete(vec![service_host]),
+        )
+        .expect("baseline");
+
+        record_process_snapshot(
+            &connection,
+            "2026-12-27T10:00:02Z",
+            &ProcessSnapshot::complete(Vec::new()),
+        )
+        .expect("record service host exit");
+
+        let stopped: i64 = connection
+            .query_row(
+                "SELECT COUNT(*) FROM intelligence_events WHERE kind='process_stopped' AND title='svchost.exe stopped'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("important service stop count");
+        assert_eq!(stopped, 1);
+    }
+
+    #[test]
     fn incomplete_snapshot_never_changes_the_lifecycle_baseline() {
-        let connection = Connection::open_in_memory().expect("database");
-        connection.execute_batch(INITIAL_SCHEMA).expect("schema");
+        let connection = test_connection();
         let partial =
             ProcessSnapshot::incomplete(vec![process(10, "shell.exe")], "enumeration raced");
         assert!(
@@ -755,8 +971,7 @@ mod tests {
 
     #[test]
     fn pid_reuse_is_a_single_identity_transition_not_start_plus_stop() {
-        let connection = Connection::open_in_memory().expect("database");
-        connection.execute_batch(INITIAL_SCHEMA).expect("schema");
+        let connection = test_connection();
         record_process_snapshot(
             &connection,
             "2026-12-27T10:00:00Z",
@@ -801,8 +1016,7 @@ mod tests {
 
     #[test]
     fn first_process_scan_is_a_baseline_not_a_flood_of_start_events() {
-        let connection = Connection::open_in_memory().expect("database");
-        connection.execute_batch(INITIAL_SCHEMA).expect("schema");
+        let connection = test_connection();
         record_process_snapshot(
             &connection,
             "2026-12-27T10:00:00Z",
@@ -832,8 +1046,7 @@ mod tests {
     }
     #[test]
     fn windows_event_record_ids_are_scoped_to_their_channel() {
-        let connection = Connection::open_in_memory().expect("database");
-        connection.execute_batch(INITIAL_SCHEMA).expect("schema");
+        let connection = test_connection();
 
         let system_event = WindowsDiagnosticEvent {
             channel: "System".into(),
@@ -885,8 +1098,7 @@ mod tests {
 
     #[test]
     fn mismatched_event_channel_is_rejected_without_advancing_a_cursor() {
-        let connection = Connection::open_in_memory().expect("database");
-        connection.execute_batch(INITIAL_SCHEMA).expect("schema");
+        let connection = test_connection();
         let event = WindowsDiagnosticEvent {
             channel: "Application".into(),
             record_id: 1,
@@ -909,8 +1121,7 @@ mod tests {
 
     #[test]
     fn unknown_diagnostics_channel_is_rejected_without_persisting_events() {
-        let connection = Connection::open_in_memory().expect("database");
-        connection.execute_batch(INITIAL_SCHEMA).expect("schema");
+        let connection = test_connection();
         let event = WindowsDiagnosticEvent {
             channel: "Security".into(),
             record_id: 1,
