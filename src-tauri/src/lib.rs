@@ -25,8 +25,7 @@ pub fn run() {
             let app_data_dir = app.path().app_data_dir()?;
             std::fs::create_dir_all(&app_data_dir)?;
             let database_path = app_data_dir.join("orin.sqlite3");
-            let database =
-                storage::initialize(&database_path).map_err(std::io::Error::other)?;
+            let database = storage::initialize(&database_path).map_err(std::io::Error::other)?;
             app.manage(AppState {
                 database_path,
                 system: Mutex::new(System::new()),
