@@ -535,6 +535,17 @@ mod tests {
     }
 
     #[test]
+    fn local_database_failure_is_reported_and_throttled() {
+        let mut state = DiagnosticsCollectorState::default();
+        assert!(state.should_collect());
+
+        let status = state.report_unavailable();
+        assert!(status.contains("unavailable"));
+        assert!(!state.should_collect());
+        assert_eq!(state.status(), status);
+    }
+
+    #[test]
     fn application_crash_summary_omits_file_paths_and_unrelated_payloads() {
         let classified = classify_event(
             "Application Error",
