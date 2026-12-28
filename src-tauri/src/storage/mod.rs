@@ -436,7 +436,9 @@ pub fn record_process_snapshot(
             .iter()
             .filter(|process| {
                 process.started_at_epoch_seconds > 0
-                    && process.cpu_usage_percent.is_some_and(|usage| usage >= 1.0)
+                    && process
+                        .cpu_usage_percent
+                        .is_some_and(|usage| usage.is_finite() && (1.0..=100.0).contains(&usage))
             })
             .take(8)
         {
@@ -669,6 +671,32 @@ mod tests {
             .expect("sample interval");
         assert_eq!(count, 1);
         assert_eq!(interval, 2000);
+    }
+
+    #[test]
+    fn first_or_invalid_process_cpu_samples_are_not_stored_as_evidence() {
+        let connection = Connection::open_in_memory().expect("database");
+        connection.execute_batch(INITIAL_SCHEMA).expect("schema");
+        let mut process = process(10, "renderer.exe");
+        process.cpu_usage_percent = Some(88.0);
+        let first_sample = ProcessSnapshot::complete(vec![process.clone()]);
+        record_process_snapshot(&connection, "2026-12-27T10:00:00Z", &first_sample)
+            .expect("record first sample without interval");
+
+        let mut invalid = process;
+        invalid.pid = 11;
+        invalid.cpu_usage_percent = Some(f32::INFINITY);
+        let invalid_sample = ProcessSnapshot::complete(vec![invalid])
+            .with_sampling("2026-12-27T10:00:02Z".into(), Some(2_000));
+        record_process_snapshot(&connection, &invalid_sample.observed_at, &invalid_sample)
+            .expect("record invalid CPU sample");
+
+        let count: i64 = connection
+            .query_row("SELECT COUNT(*) FROM process_telemetry_samples", [], |row| {
+                row.get(0)
+            })
+            .expect("sample count");
+        assert_eq!(count, 0);
     }
 
     #[test]

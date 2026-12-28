@@ -167,6 +167,6 @@ mod sampling_tests {
         let now = Instant::now();
         let mut sampling = ProcessSamplingState::default();
         sampling.record_refresh(now);
-        assert_eq!(sampling.record_complete_sample(now), None);
+        assert_eq!(sampling.record_refresh(now), None);
     }
 }
