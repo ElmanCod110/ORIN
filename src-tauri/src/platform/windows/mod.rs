@@ -194,8 +194,9 @@ pub fn collect_all_processes(
 
     let mut last_partial = Vec::new();
     let mut last_error = "Windows process snapshot could not be completed".to_string();
+    let mut had_process_refresh = false;
 
-    // Retry once when processes start or exit between enumeration and detail collection.
+    // Retry once when the process set changes during enumeration and detail collection.
     for _attempt in 0..2 {
         let process_ids = match enumerate_process_ids() {
             Ok(ids) if !ids.is_empty() => ids,
@@ -217,9 +218,15 @@ pub fn collect_all_processes(
             ProcessRefreshKind::nothing().with_cpu().with_memory(),
         );
         // Advance the sampling clock for every sysinfo refresh, even if this snapshot
-        // later proves incomplete. Otherwise the reported interval would not match
-        // sysinfo's internal CPU delta after a retry or a raced process exit.
-        let sample_interval_ms = sampling.record_refresh(refresh_started_at);
+        // later proves incomplete. A retry is withheld as CPU evidence because sysinfo's
+        // per-process baselines may now cover different intervals.
+        let measured_interval_ms = sampling.record_refresh(refresh_started_at);
+        let sample_interval_ms = if had_process_refresh {
+            None
+        } else {
+            measured_interval_ms
+        };
+        had_process_refresh = true;
 
         let mut processes: Vec<ProcessInfo> = pids
             .iter()
@@ -246,17 +253,27 @@ pub fn collect_all_processes(
         let resolved = processes.len();
         last_partial = processes;
 
-        if updated == pids.len() && resolved == pids.len() {
+        let after_ids = match enumerate_process_ids() {
+            Ok(ids) => ids,
+            Err(error) => {
+                last_error = format!("Unable to verify the process snapshot after refresh: {error}");
+                continue;
+            }
+        };
+        let process_set_stable = after_ids == process_ids;
+
+        if updated == pids.len() && resolved == pids.len() && process_set_stable {
             let observed_at = Utc::now().to_rfc3339();
             return ProcessSnapshot::complete(last_partial)
                 .with_sampling(observed_at, sample_interval_ms);
         }
 
         last_error = format!(
-            "Process snapshot was incomplete: Windows enumerated {} processes, sysinfo refreshed {} and resolved {}. Lifecycle events were not updated.",
+            "Process snapshot was incomplete: Windows enumerated {} processes, sysinfo refreshed {} and resolved {}; process set stable: {}. Lifecycle events were not updated.",
             pids.len(),
             updated,
-            resolved
+            resolved,
+            process_set_stable
         );
     }
 
