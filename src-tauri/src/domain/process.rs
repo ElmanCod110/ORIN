@@ -49,9 +49,12 @@ impl ProcessSamplingState {
 
 impl ProcessSnapshot {
     pub fn complete(processes: Vec<ProcessInfo>) -> Self {
-        let lifecycle_safe = processes
-            .iter()
-            .all(|process| process.started_at_epoch_seconds > 0);
+        // Windows reserves PID 0 for the synthetic Idle process and PID 4 for
+        // System. sysinfo cannot open these protected identities for a creation
+        // timestamp, but their PIDs are fixed and are safe to track without one.
+        let lifecycle_safe = processes.iter().all(|process| {
+            process.started_at_epoch_seconds > 0 || matches!(process.pid, 0 | 4)
+        });
         let message = (!lifecycle_safe)
             .then(|| "Lifecycle events are withheld because one or more process start times are unavailable.".to_string());
         Self {
@@ -113,6 +116,29 @@ mod tests {
         assert_eq!(snapshot.observed_at, "");
         assert_eq!(snapshot.sample_interval_ms, None);
         assert!(!snapshot.can_reconcile_lifecycle());
+    }
+
+    #[test]
+    fn reserved_windows_kernel_pids_are_stable_without_creation_times() {
+        let idle = ProcessInfo {
+            pid: 0,
+            parent_pid: None,
+            name: "System Idle Process".into(),
+            cpu_usage_percent: None,
+            memory_bytes: 0,
+            started_at_epoch_seconds: 0,
+        };
+        let system = ProcessInfo {
+            pid: 4,
+            parent_pid: None,
+            name: "System".into(),
+            cpu_usage_percent: None,
+            memory_bytes: 0,
+            started_at_epoch_seconds: 0,
+        };
+
+        let snapshot = ProcessSnapshot::complete(vec![idle, system]);
+        assert!(snapshot.can_reconcile_lifecycle());
     }
 
     #[test]

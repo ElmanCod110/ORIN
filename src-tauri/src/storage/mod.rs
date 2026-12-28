@@ -582,7 +582,7 @@ pub fn record_process_snapshot(
             .processes
             .iter()
             .filter(|process| {
-                process.started_at_epoch_seconds > 0
+                (process.started_at_epoch_seconds > 0 || process.pid == 4)
                     && process
                         .cpu_usage_percent
                         .is_some_and(|usage| usage.is_finite() && (1.0..=100.0).contains(&usage))

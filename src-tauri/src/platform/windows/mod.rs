@@ -241,9 +241,19 @@ pub fn collect_all_processes(
                 Some(ProcessInfo {
                     pid: pid.as_u32(),
                     parent_pid: process.parent().map(|parent| parent.as_u32()),
-                    name: process.name().to_string_lossy().into_owned(),
-                    cpu_usage_percent: sample_interval_ms
-                        .and_then(|_| normalize_process_cpu(process.cpu_usage(), logical_cores)),
+                    name: match pid.as_u32() {
+                        0 => "System Idle Process".to_string(),
+                        4 => "System".to_string(),
+                        _ => process.name().to_string_lossy().into_owned(),
+                    },
+                    // PID 0 represents idle CPU capacity, not work performed by a process.
+                    // Keep it visible but never attribute its idle percentage as process load.
+                    cpu_usage_percent: if pid.as_u32() == 0 {
+                        None
+                    } else {
+                        sample_interval_ms
+                            .and_then(|_| normalize_process_cpu(process.cpu_usage(), logical_cores))
+                    },
                     memory_bytes: process.memory(),
                     started_at_epoch_seconds: process.start_time(),
                 })
