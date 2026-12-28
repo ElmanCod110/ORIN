@@ -1,5 +1,5 @@
 use serde::Serialize;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ProcessInfo {
@@ -35,10 +35,12 @@ pub struct ProcessSamplingState {
 }
 
 impl ProcessSamplingState {
-    pub fn record_complete_sample(&mut self, now: Instant) -> Option<u64> {
+    /// Track every sysinfo process refresh, including incomplete snapshots and retries.
+    /// sysinfo needs at least 200 ms between CPU refreshes for a meaningful delta.
+    pub fn record_refresh(&mut self, now: Instant) -> Option<u64> {
         let previous = self.previous.replace(now)?;
         let elapsed = now.checked_duration_since(previous)?;
-        if elapsed.is_zero() {
+        if elapsed < Duration::from_millis(200) {
             return None;
         }
         Some(elapsed.as_millis().min(u128::from(u64::MAX)) as u64)
@@ -138,10 +140,25 @@ mod sampling_tests {
     fn process_sampling_interval_uses_monotonic_time() {
         let start = Instant::now();
         let mut sampling = ProcessSamplingState::default();
-        assert_eq!(sampling.record_complete_sample(start), None);
+        assert_eq!(sampling.record_refresh(start), None);
         assert_eq!(
-            sampling.record_complete_sample(start + Duration::from_millis(2100)),
+            sampling.record_refresh(start + Duration::from_millis(2100)),
             Some(2100)
+        );
+    }
+
+    #[test]
+    fn process_cpu_samples_shorter_than_sysinfo_minimum_are_unavailable() {
+        let start = Instant::now();
+        let mut sampling = ProcessSamplingState::default();
+        assert_eq!(sampling.record_refresh(start), None);
+        assert_eq!(
+            sampling.record_refresh(start + Duration::from_millis(150)),
+            None
+        );
+        assert_eq!(
+            sampling.record_refresh(start + Duration::from_millis(400)),
+            Some(250)
         );
     }
 
@@ -149,7 +166,7 @@ mod sampling_tests {
     fn zero_elapsed_process_sample_is_unavailable() {
         let now = Instant::now();
         let mut sampling = ProcessSamplingState::default();
-        sampling.record_complete_sample(now);
+        sampling.record_refresh(now);
         assert_eq!(sampling.record_complete_sample(now), None);
     }
 }

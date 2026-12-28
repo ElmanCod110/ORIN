@@ -87,7 +87,9 @@ fn collect_cpu_metric(tracker: &mut CpuUsageTracker) -> (MetricValue, Option<u64
 #[cfg(target_os = "windows")]
 use serde::Deserialize;
 use std::{sync::MutexGuard, time::Instant};
-use sysinfo::{Components, Disks, Networks, ProcessRefreshKind, ProcessesToUpdate, System};
+use sysinfo::{
+    Components, CpuRefreshKind, Disks, Networks, ProcessRefreshKind, ProcessesToUpdate, System,
+};
 #[cfg(target_os = "windows")]
 use wmi::WMIConnection;
 
@@ -175,6 +177,13 @@ pub fn collect_all_processes(
 ) -> ProcessSnapshot {
     use sysinfo::Pid;
 
+    // sysinfo computes per-process CPU as a percentage of its own CPU list.
+    // Initialize that list before refreshing processes; System::new() starts with it empty.
+    if system.cpus().is_empty() {
+        system.refresh_cpu_list(CpuRefreshKind::nothing());
+    }
+    let logical_cores = system.cpus().len();
+
     let mut last_partial = Vec::new();
     let mut last_error = "Windows process snapshot could not be completed".to_string();
 
@@ -197,11 +206,10 @@ pub fn collect_all_processes(
             true,
             ProcessRefreshKind::nothing().with_cpu().with_memory(),
         );
-        let logical_cores = system.cpus().len().max(
-            std::thread::available_parallelism()
-                .map(|count| count.get())
-                .unwrap_or(0),
-        );
+        // Advance the sampling clock for every sysinfo refresh, even if this snapshot
+        // later proves incomplete. Otherwise the reported interval would not match
+        // sysinfo's internal CPU delta after a retry or a raced process exit.
+        let sample_interval_ms = sampling.record_refresh(Instant::now());
 
         let mut processes: Vec<ProcessInfo> = pids
             .iter()
@@ -211,7 +219,8 @@ pub fn collect_all_processes(
                     pid: pid.as_u32(),
                     parent_pid: process.parent().map(|parent| parent.as_u32()),
                     name: process.name().to_string_lossy().into_owned(),
-                    cpu_usage_percent: normalize_process_cpu(process.cpu_usage(), logical_cores),
+                    cpu_usage_percent: sample_interval_ms
+                        .and_then(|_| normalize_process_cpu(process.cpu_usage(), logical_cores)),
                     memory_bytes: process.memory(),
                     started_at_epoch_seconds: process.start_time(),
                 })
@@ -229,7 +238,6 @@ pub fn collect_all_processes(
 
         if updated == pids.len() && resolved == pids.len() {
             let observed_at = Utc::now().to_rfc3339();
-            let sample_interval_ms = sampling.record_complete_sample(Instant::now());
             return ProcessSnapshot::complete(last_partial)
                 .with_sampling(observed_at, sample_interval_ms);
         }
