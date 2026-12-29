@@ -1017,9 +1017,15 @@ mod tests {
         record_process_snapshot(
             &connection,
             "2026-12-27T10:00:02Z",
-            &ProcessSnapshot::complete(vec![explorer, browser, game]),
+            &ProcessSnapshot::complete(vec![explorer.clone(), browser.clone(), game.clone()]),
         )
         .expect("reconcile changed process set");
+        record_process_snapshot(
+            &connection,
+            "2026-12-27T10:00:04Z",
+            &ProcessSnapshot::complete(vec![explorer, browser, game]),
+        )
+        .expect("confirm background process exits");
 
         let starts: i64 = connection
             .query_row(
