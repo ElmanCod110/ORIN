@@ -1176,6 +1176,36 @@ mod tests {
     }
 
     #[test]
+    fn restarting_orin_on_the_same_windows_boot_preserves_the_process_baseline() {
+        let connection = test_connection();
+        let running = vec![process(10, "shell.exe"), process(11, "browser.exe")];
+        record_process_snapshot(
+            &connection,
+            "2026-12-27T10:00:00Z",
+            &ProcessSnapshot::complete(running.clone()).with_boot_time(Some(1_800_000_000)),
+        )
+        .expect("initial ORIN session baseline");
+
+        // A second collector instance represents ORIN being closed and reopened while
+        // Windows itself stays up. The persisted baseline must not create lifecycle noise.
+        record_process_snapshot(
+            &connection,
+            "2026-12-27T10:05:00Z",
+            &ProcessSnapshot::complete(running).with_boot_time(Some(1_800_000_000)),
+        )
+        .expect("reopened ORIN session");
+
+        let lifecycle_events: i64 = connection
+            .query_row(
+                "SELECT COUNT(*) FROM intelligence_events WHERE kind IN ('process_started','process_stopped','process_pid_reused','system_boot_detected')",
+                [],
+                |row| row.get(0),
+            )
+            .expect("lifecycle event count");
+        assert_eq!(lifecycle_events, 0);
+    }
+
+    #[test]
     fn a_new_windows_boot_resets_process_baseline_without_a_lifecycle_flood() {
         let connection = test_connection();
         record_process_snapshot(
