@@ -30,6 +30,63 @@ pub struct ProcessSnapshot {
     pub boot_time_epoch_seconds: Option<u64>,
 }
 
+
+const CPU_TELEMETRY_LIMIT: usize = 8;
+const MEMORY_TELEMETRY_LIMIT: usize = 8;
+const MEMORY_TELEMETRY_MIN_BYTES: u64 = 64 * 1024 * 1024;
+
+/// Select a bounded set of processes that provide useful CPU or memory evidence.
+///
+/// CPU and memory are independent signals: a process can retain a large working set
+/// while using almost no CPU. Missing CPU readings remain missing; they are never
+/// converted to zero just to make the sample fit the storage schema.
+pub fn telemetry_candidates(processes: &[ProcessInfo]) -> Vec<&ProcessInfo> {
+    let mut selected = Vec::with_capacity(CPU_TELEMETRY_LIMIT + MEMORY_TELEMETRY_LIMIT);
+
+    let mut cpu_candidates: Vec<&ProcessInfo> = processes
+        .iter()
+        .filter(|process| {
+            process.has_stable_identity()
+                && process.cpu_usage_percent.is_some_and(|usage| {
+                    usage.is_finite() && (1.0..=100.0).contains(&usage)
+                })
+        })
+        .collect();
+    cpu_candidates.sort_by(|left, right| {
+        right
+            .cpu_usage_percent
+            .unwrap_or_default()
+            .total_cmp(&left.cpu_usage_percent.unwrap_or_default())
+            .then_with(|| left.pid.cmp(&right.pid))
+    });
+    selected.extend(cpu_candidates.into_iter().take(CPU_TELEMETRY_LIMIT));
+
+    let mut memory_candidates: Vec<&ProcessInfo> = processes
+        .iter()
+        .filter(|process| {
+            process.has_stable_identity() && process.memory_bytes >= MEMORY_TELEMETRY_MIN_BYTES
+        })
+        .collect();
+    memory_candidates.sort_by(|left, right| {
+        right
+            .memory_bytes
+            .cmp(&left.memory_bytes)
+            .then_with(|| left.pid.cmp(&right.pid))
+    });
+
+    for process in memory_candidates.into_iter().take(MEMORY_TELEMETRY_LIMIT) {
+        let already_selected = selected.iter().any(|selected| {
+            selected.pid == process.pid
+                && selected.started_at_epoch_seconds == process.started_at_epoch_seconds
+        });
+        if !already_selected {
+            selected.push(process);
+        }
+    }
+
+    selected
+}
+
 impl ProcessInfo {
     pub fn has_stable_identity(&self) -> bool {
         if self.started_at_epoch_seconds > 0 || matches!(self.pid, 0 | 4) {
@@ -257,5 +314,62 @@ mod sampling_tests {
         let mut sampling = ProcessSamplingState::default();
         sampling.record_refresh(now);
         assert_eq!(sampling.record_refresh(now), None);
+    }
+}
+
+
+#[cfg(test)]
+mod telemetry_selection_tests {
+    use super::{telemetry_candidates, ProcessInfo};
+
+    fn process(pid: u32, cpu: Option<f32>, memory_bytes: u64) -> ProcessInfo {
+        ProcessInfo {
+            pid,
+            parent_pid: None,
+            name: format!("process-{pid}.exe"),
+            cpu_usage_percent: cpu,
+            memory_bytes,
+            started_at_epoch_seconds: 1_000 + u64::from(pid),
+        }
+    }
+
+    #[test]
+    fn memory_heavy_processes_are_sampled_even_without_a_cpu_reading() {
+        let processes = vec![
+            process(10, None, 300 * 1024 * 1024),
+            process(11, Some(0.5), 180 * 1024 * 1024),
+            process(12, Some(22.0), 40 * 1024 * 1024),
+        ];
+
+        let selected = telemetry_candidates(&processes);
+        assert_eq!(selected.len(), 2);
+        assert!(selected.iter().any(|item| item.pid == 10));
+        assert!(selected.iter().any(|item| item.pid == 12));
+        assert_eq!(
+            selected.iter().find(|item| item.pid == 10).unwrap().cpu_usage_percent,
+            None
+        );
+    }
+
+    #[test]
+    fn processes_selected_by_both_signals_are_stored_once() {
+        let processes = vec![
+            process(20, Some(35.0), 512 * 1024 * 1024),
+            process(21, Some(18.0), 32 * 1024 * 1024),
+        ];
+
+        let selected = telemetry_candidates(&processes);
+        assert_eq!(selected.len(), 2);
+        assert_eq!(selected.iter().filter(|item| item.pid == 20).count(), 1);
+    }
+
+    #[test]
+    fn low_signal_processes_are_not_added_to_the_history_set() {
+        let processes = vec![
+            process(30, Some(0.9), 12 * 1024 * 1024),
+            process(31, None, 24 * 1024 * 1024),
+        ];
+
+        assert!(telemetry_candidates(&processes).is_empty());
     }
 }
