@@ -88,7 +88,7 @@ export default function App(){
    <SidebarResource icon={<Wifi/>} label="Network" value={resourceValues.network} selected={selectedResource==="network"} onClick={()=>void openResource("network")}/>
    <SidebarResource icon={<Monitor/>} label="Graphics" value={resourceValues.gpu} selected={selectedResource==="gpu"} onClick={()=>void openResource("gpu")}/>
   </div>
-  <div className="rail-bottom"><div className="rail-caption">VERSION 0.3.0</div><div className="rail-status"><span/> LOCAL SESSION</div></div>
+  <div className="rail-bottom"><div className="rail-caption">VERSION 0.3.1</div><div className="rail-status"><span/> LOCAL SESSION</div></div>
  </aside><section className="workspace">
   <header className="masthead"><div><div className="overline"><span>PERSONAL SYSTEM INTELLIGENCE</span><b> / </b> WINDOWS</div><h1>{title}<span className="title-period">.</span></h1><p className="intro">{subtitle}</p></div>
    <div className="mast-actions"><div className="live-state"><span className="live-dot"/>{error?"COLLECTOR ISSUE":"LIVE"}<small>{updated?updated.toLocaleTimeString():"—"}</small></div><button className="icon-button" onClick={()=>setTheme(theme==="dark"?"light":"dark")} aria-label={theme==="dark"?"Switch to light theme":"Switch to dark theme"} title={theme==="dark"?"Light theme":"Dark theme"}>{theme==="dark"?<Sun size={16}/>:<Moon size={16}/>}</button><button className="icon-button" onClick={()=>page==="details"?void refreshDetails():page==="processes"?void refreshProcessList():page==="insights"?void refreshIntelligence():void refresh()} aria-label="Refresh"><RefreshCw size={15}/></button></div>
