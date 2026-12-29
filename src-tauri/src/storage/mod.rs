@@ -1138,6 +1138,95 @@ mod tests {
     }
 
     #[test]
+    fn a_single_missing_snapshot_does_not_emit_a_stop_or_drop_the_baseline() {
+        let connection = test_connection();
+        let original = process(55, "editor.exe");
+        record_process_snapshot(
+            &connection,
+            "2026-12-27T10:00:00Z",
+            &ProcessSnapshot::complete(vec![original.clone()]),
+        )
+        .expect("baseline");
+
+        record_process_snapshot(
+            &connection,
+            "2026-12-27T10:00:02Z",
+            &ProcessSnapshot::complete(Vec::new()),
+        )
+        .expect("transiently missing process");
+
+        let stopped: i64 = connection
+            .query_row(
+                "SELECT COUNT(*) FROM intelligence_events WHERE kind='process_stopped'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("stop count");
+        let missing_count: i64 = connection
+            .query_row(
+                "SELECT missing_count FROM active_processes WHERE pid=55",
+                [],
+                |row| row.get(0),
+            )
+            .expect("retained process baseline");
+        assert_eq!(stopped, 0);
+        assert_eq!(missing_count, 1);
+
+        record_process_snapshot(
+            &connection,
+            "2026-12-27T10:00:04Z",
+            &ProcessSnapshot::complete(vec![original]),
+        )
+        .expect("process returns");
+
+        let stopped_after_return: i64 = connection
+            .query_row(
+                "SELECT COUNT(*) FROM intelligence_events WHERE kind='process_stopped'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("stop count after return");
+        assert_eq!(stopped_after_return, 0);
+    }
+
+    #[test]
+    fn unknown_creation_time_preserves_the_last_known_process_identity() {
+        let connection = test_connection();
+        let original = process(56, "editor.exe");
+        record_process_snapshot(
+            &connection,
+            "2026-12-27T10:00:00Z",
+            &ProcessSnapshot::complete(vec![original.clone()]),
+        )
+        .expect("baseline");
+
+        let mut unknown = original.clone();
+        unknown.started_at_epoch_seconds = 0;
+        record_process_snapshot(
+            &connection,
+            "2026-12-27T10:00:02Z",
+            &ProcessSnapshot::complete(vec![unknown]),
+        )
+        .expect("creation time temporarily unavailable");
+
+        record_process_snapshot(
+            &connection,
+            "2026-12-27T10:00:04Z",
+            &ProcessSnapshot::complete(vec![original]),
+        )
+        .expect("creation time available again");
+
+        let lifecycle_events: i64 = connection
+            .query_row(
+                "SELECT COUNT(*) FROM intelligence_events WHERE kind IN ('process_started','process_stopped','process_pid_reused')",
+                [],
+                |row| row.get(0),
+            )
+            .expect("lifecycle event count");
+        assert_eq!(lifecycle_events, 0);
+    }
+
+    #[test]
     fn incomplete_snapshot_never_changes_the_lifecycle_baseline() {
         let connection = test_connection();
         let partial =
