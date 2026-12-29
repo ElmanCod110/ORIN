@@ -30,7 +30,6 @@ pub struct ProcessSnapshot {
     pub boot_time_epoch_seconds: Option<u64>,
 }
 
-
 const CPU_TELEMETRY_LIMIT: usize = 8;
 const MEMORY_TELEMETRY_LIMIT: usize = 8;
 const MEMORY_TELEMETRY_MIN_BYTES: u64 = 64 * 1024 * 1024;
@@ -47,9 +46,9 @@ pub fn telemetry_candidates(processes: &[ProcessInfo]) -> Vec<&ProcessInfo> {
         .iter()
         .filter(|process| {
             process.has_stable_identity()
-                && process.cpu_usage_percent.is_some_and(|usage| {
-                    usage.is_finite() && (1.0..=100.0).contains(&usage)
-                })
+                && process
+                    .cpu_usage_percent
+                    .is_some_and(|usage| usage.is_finite() && (1.0..=100.0).contains(&usage))
         })
         .collect();
     cpu_candidates.sort_by(|left, right| {
@@ -317,7 +316,6 @@ mod sampling_tests {
     }
 }
 
-
 #[cfg(test)]
 mod telemetry_selection_tests {
     use super::{telemetry_candidates, ProcessInfo};
@@ -346,7 +344,11 @@ mod telemetry_selection_tests {
         assert!(selected.iter().any(|item| item.pid == 10));
         assert!(selected.iter().any(|item| item.pid == 12));
         assert_eq!(
-            selected.iter().find(|item| item.pid == 10).unwrap().cpu_usage_percent,
+            selected
+                .iter()
+                .find(|item| item.pid == 10)
+                .unwrap()
+                .cpu_usage_percent,
             None
         );
     }

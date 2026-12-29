@@ -873,8 +873,10 @@ mod tests {
         let snapshot = ProcessSnapshot::complete(vec![memory_heavy])
             .with_sampling("2026-12-29T10:00:00Z".into(), Some(2_000));
 
-        assert!(record_process_snapshot(&connection, &snapshot.observed_at, &snapshot)
-            .expect("record memory-focused process sample"));
+        assert!(
+            record_process_snapshot(&connection, &snapshot.observed_at, &snapshot)
+                .expect("record memory-focused process sample")
+        );
 
         let (cpu, memory): (Option<f64>, u64) = connection
             .query_row(
