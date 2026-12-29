@@ -10,8 +10,13 @@
 - Add throttled, incremental Windows Event Log collection with channel-specific EventRecordID cursors, a persistent 24-hour query boundary, bounded pages, malformed-record protection, and path-sanitized crash summaries.
 - Use a separate SQLite connection for Event Log collection so external diagnostics do not hold the main telemetry database lock.
 - Keep CPU and memory telemetry active while any main page is visible, pause while hidden, and show the actual sample interval in Details.
-- Add SQLite schema migrations through version 7 and regression tests for CPU sampling, process lifecycle filtering, event parsing, channel/log-reset cursor isolation, and grouped evidence.
+- Add SQLite schema migrations through version 8 and regression tests for CPU sampling, process lifecycle filtering, boot-session changes, event parsing, channel/log-reset cursor isolation, and grouped evidence.
 - Align frontend, Rust, and Tauri application versions at 0.3.1.
+- Confirm process exits only after two consecutive complete snapshots; retain the last known identity when Windows temporarily withholds creation time, and reset stale process baselines once when upgrading to the hardened lifecycle schema.
+- Detect Windows boot-session changes and record one restart event instead of flooding the timeline with individual process starts and stops.
+- Surface the actual Windows Event Log command error per channel instead of collapsing permission, query, and lookup failures into one generic status.
+- Correct the ORIN mark contrast in dark mode and ensure the sidebar version label reads 0.3.1.
+- Document why Windows Processor Time can differ from Task Manager's Processor Utility; do not apply arbitrary percentage offsets.
 
 **Validation status:** automated CI and physical Windows comparison are pending. A successful build alone will not be treated as proof that CPU readings match Task Manager.
 
