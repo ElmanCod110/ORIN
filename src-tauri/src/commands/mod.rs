@@ -372,7 +372,8 @@ fn build_correlations(database: &Connection) -> Result<Vec<CorrelationInsight>, 
                  JOIN (
                      SELECT pid, process_started_at, MAX(id) AS latest_id
                      FROM process_telemetry_samples
-                     WHERE julianday(observed_at)
+                     WHERE cpu_usage_percent IS NOT NULL
+                       AND julianday(observed_at)
                          BETWEEN julianday(?1) - (5.0 / 86400.0) AND julianday(?1)
                      GROUP BY pid, process_started_at
                  ) AS latest ON latest.latest_id = sample.id

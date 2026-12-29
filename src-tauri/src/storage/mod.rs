@@ -44,7 +44,7 @@ CREATE TABLE IF NOT EXISTS process_telemetry_samples (
     pid INTEGER NOT NULL,
     process_started_at INTEGER NOT NULL,
     process_name TEXT NOT NULL,
-    cpu_usage_percent REAL NOT NULL,
+    cpu_usage_percent REAL,
     memory_bytes INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS windows_diagnostic_events (
@@ -113,7 +113,7 @@ fn apply_migrations(connection: &mut Connection) -> Result<()> {
                 pid INTEGER NOT NULL,
                 process_started_at INTEGER NOT NULL,
                 process_name TEXT NOT NULL,
-                cpu_usage_percent REAL NOT NULL,
+                cpu_usage_percent REAL,
                 memory_bytes INTEGER NOT NULL
             );
             CREATE INDEX IF NOT EXISTS idx_process_samples_time_cpu
@@ -203,6 +203,43 @@ fn apply_migrations(connection: &mut Connection) -> Result<()> {
              DELETE FROM collector_state WHERE key='process_snapshot_initialized';",
         )?;
         tx.execute("INSERT INTO schema_migrations(version) VALUES (8)", [])?;
+        tx.commit()?;
+    }
+    let current_version: i64 = connection.query_row(
+        "SELECT COALESCE(MAX(version), 0) FROM schema_migrations",
+        [],
+        |row| row.get(0),
+    )?;
+    if current_version < 9 {
+        let tx = connection.transaction()?;
+        tx.execute_batch(
+            "DROP INDEX IF EXISTS idx_process_samples_time_cpu;
+             DROP INDEX IF EXISTS idx_process_samples_identity_time;
+             ALTER TABLE process_telemetry_samples RENAME TO process_telemetry_samples_v8;
+             CREATE TABLE process_telemetry_samples (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                observed_at TEXT NOT NULL,
+                sample_interval_ms INTEGER NOT NULL,
+                pid INTEGER NOT NULL,
+                process_started_at INTEGER NOT NULL,
+                process_name TEXT NOT NULL,
+                cpu_usage_percent REAL,
+                memory_bytes INTEGER NOT NULL
+             );
+             INSERT INTO process_telemetry_samples(
+                id, observed_at, sample_interval_ms, pid, process_started_at,
+                process_name, cpu_usage_percent, memory_bytes
+             )
+             SELECT id, observed_at, sample_interval_ms, pid, process_started_at,
+                    process_name, cpu_usage_percent, memory_bytes
+             FROM process_telemetry_samples_v8;
+             DROP TABLE process_telemetry_samples_v8;
+             CREATE INDEX idx_process_samples_time_cpu
+                ON process_telemetry_samples(observed_at DESC, cpu_usage_percent DESC);
+             CREATE INDEX idx_process_samples_identity_time
+                ON process_telemetry_samples(pid, process_started_at, observed_at DESC);",
+        )?;
+        tx.execute("INSERT INTO schema_migrations(version) VALUES (9)", [])?;
         tx.commit()?;
     }
     Ok(())
@@ -733,19 +770,10 @@ pub fn record_process_snapshot(
         )?;
     }
 
-    // Keep only useful, valid process CPU observations. Missing/invalid samples are not stored as zero.
+    // Keep a bounded union of CPU-heavy and memory-heavy processes. A process
+    // selected for memory use can legitimately have no valid CPU reading.
     if let Some(sample_interval_ms) = snapshot.sample_interval_ms {
-        for process in snapshot
-            .processes
-            .iter()
-            .filter(|process| {
-                process.has_stable_identity()
-                    && process
-                        .cpu_usage_percent
-                        .is_some_and(|usage| usage.is_finite() && (1.0..=100.0).contains(&usage))
-            })
-            .take(8)
-        {
+        for process in crate::domain::process::telemetry_candidates(&snapshot.processes) {
             tx.execute(
                 "INSERT INTO process_telemetry_samples(observed_at,sample_interval_ms,pid,process_started_at,process_name,cpu_usage_percent,memory_bytes) VALUES (?1,?2,?3,?4,?5,?6,?7)",
                 params![
@@ -833,7 +861,101 @@ mod tests {
                 row.get(0)
             })
             .expect("read migration version");
-        assert_eq!(version, 8);
+        assert_eq!(version, 9);
+    }
+
+    #[test]
+    fn migration_nine_preserves_existing_samples_and_allows_missing_cpu() {
+        let mut connection = Connection::open_in_memory().expect("database");
+        connection
+            .execute_batch(
+                "CREATE TABLE schema_migrations (
+                    version INTEGER PRIMARY KEY NOT NULL,
+                    applied_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+                 );
+                 INSERT INTO schema_migrations(version)
+                 SELECT value FROM (SELECT 1 AS value UNION ALL SELECT 2 UNION ALL SELECT 3
+                    UNION ALL SELECT 4 UNION ALL SELECT 5 UNION ALL SELECT 6
+                    UNION ALL SELECT 7 UNION ALL SELECT 8);
+                 CREATE TABLE process_telemetry_samples (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    observed_at TEXT NOT NULL,
+                    sample_interval_ms INTEGER NOT NULL,
+                    pid INTEGER NOT NULL,
+                    process_started_at INTEGER NOT NULL,
+                    process_name TEXT NOT NULL,
+                    cpu_usage_percent REAL NOT NULL,
+                    memory_bytes INTEGER NOT NULL
+                 );
+                 CREATE INDEX idx_process_samples_time_cpu
+                    ON process_telemetry_samples(observed_at DESC, cpu_usage_percent DESC);
+                 CREATE INDEX idx_process_samples_identity_time
+                    ON process_telemetry_samples(pid, process_started_at, observed_at DESC);
+                 INSERT INTO process_telemetry_samples(
+                    id, observed_at, sample_interval_ms, pid, process_started_at,
+                    process_name, cpu_usage_percent, memory_bytes
+                 ) VALUES (42, '2026-12-28T10:00:00Z', 2000, 77, 1077,
+                           'legacy-worker.exe', 23.5, 320000000);",
+            )
+            .expect("create version 8 database");
+
+        apply_migrations(&mut connection).expect("apply migration 9");
+
+        let (cpu, memory): (f64, u64) = connection
+            .query_row(
+                "SELECT cpu_usage_percent, memory_bytes
+                 FROM process_telemetry_samples WHERE id=42",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .expect("read preserved legacy sample");
+        assert_eq!(cpu, 23.5);
+        assert_eq!(memory, 320_000_000);
+
+        connection
+            .execute(
+                "INSERT INTO process_telemetry_samples(
+                    observed_at, sample_interval_ms, pid, process_started_at,
+                    process_name, cpu_usage_percent, memory_bytes
+                 ) VALUES ('2026-12-28T10:00:02Z', 2000, 78, 1078,
+                           'memory-only.exe', NULL, 64000000)",
+                [],
+            )
+            .expect("store sample with unavailable CPU");
+
+        let missing_cpu: Option<f64> = connection
+            .query_row(
+                "SELECT cpu_usage_percent FROM process_telemetry_samples WHERE pid=78",
+                [],
+                |row| row.get(0),
+            )
+            .expect("read sample with unavailable CPU");
+        assert_eq!(missing_cpu, None);
+    }
+
+    #[test]
+    fn stores_memory_samples_without_fabricating_cpu_values() {
+        let connection = test_connection();
+        let mut memory_heavy = process(77, "memory-worker.exe");
+        memory_heavy.cpu_usage_percent = None;
+        memory_heavy.memory_bytes = 320 * 1024 * 1024;
+        let snapshot = ProcessSnapshot::complete(vec![memory_heavy])
+            .with_sampling("2026-12-29T10:00:00Z".into(), Some(2_000));
+
+        assert!(
+            record_process_snapshot(&connection, &snapshot.observed_at, &snapshot)
+                .expect("record memory-focused process sample")
+        );
+
+        let (cpu, memory): (Option<f64>, u64) = connection
+            .query_row(
+                "SELECT cpu_usage_percent, memory_bytes FROM process_telemetry_samples WHERE pid=77",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .expect("read memory-focused process sample");
+        assert_eq!(cpu, None);
+        assert_eq!(memory, 320 * 1024 * 1024);
     }
 
     #[test]
