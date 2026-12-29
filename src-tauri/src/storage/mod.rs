@@ -652,8 +652,13 @@ pub fn record_process_snapshot(
                     // Preserve the last known identity while Windows temporarily withholds
                     // creation time. This prevents a false stop/start when access is denied.
                     retained_previous.push((
-                        *pid, *started_at, name.clone(), *parent_pid, *cpu_usage_percent,
-                        *memory_bytes, 0_i64,
+                        *pid,
+                        *started_at,
+                        name.clone(),
+                        *parent_pid,
+                        *cpu_usage_percent,
+                        *memory_bytes,
+                        0_i64,
                     ));
                 }
                 Some(_) => {
@@ -664,8 +669,13 @@ pub fn record_process_snapshot(
                     let next_missing_count = missing_count.saturating_add(1);
                     if next_missing_count < CONFIRMED_ABSENCE_SAMPLES {
                         retained_previous.push((
-                            *pid, *started_at, name.clone(), *parent_pid, *cpu_usage_percent,
-                            *memory_bytes, next_missing_count,
+                            *pid,
+                            *started_at,
+                            name.clone(),
+                            *parent_pid,
+                            *cpu_usage_percent,
+                            *memory_bytes,
+                            next_missing_count,
                         ));
                     } else if initialized
                         && is_lifecycle_event_relevant(
