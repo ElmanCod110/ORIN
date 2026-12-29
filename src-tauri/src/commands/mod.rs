@@ -1,9 +1,9 @@
 use crate::{
-    domain::{metrics::SystemSnapshot, process::ProcessInfo},
+    domain::{metrics::SystemSnapshot, process::ProcessSnapshot},
     platform::windows,
     AppState,
 };
-use chrono::Utc;
+use rusqlite::Connection;
 use serde::Serialize;
 use tauri::State;
 
@@ -40,7 +40,7 @@ pub struct CpuDetails {
     pub logical_processors: usize,
     pub physical_cores: Option<usize>,
     pub frequency_mhz: u64,
-    pub usage_percent: f32,
+    pub usage_percent: Option<f64>,
     pub cores: Vec<CpuCoreDetails>,
 }
 
@@ -169,7 +169,11 @@ pub struct MemoryModuleDetails {
 #[tauri::command]
 pub fn get_dashboard_data(state: State<'_, AppState>) -> Result<DashboardData, String> {
     let mut system = windows::lock_system(&state)?;
-    let snapshot = windows::collect_snapshot(&mut system);
+    let mut cpu_tracker = state
+        .cpu
+        .lock()
+        .map_err(|_| "CPU collector is unavailable".to_string())?;
+    let snapshot = windows::collect_snapshot(&mut system, &mut cpu_tracker);
     let database = state
         .database
         .lock()
@@ -188,23 +192,34 @@ pub fn get_dashboard_data(state: State<'_, AppState>) -> Result<DashboardData, S
 }
 
 #[tauri::command]
-pub fn get_process_list(state: State<'_, AppState>) -> Result<Vec<ProcessInfo>, String> {
+pub fn get_process_list(state: State<'_, AppState>) -> Result<ProcessSnapshot, String> {
     let mut system = windows::lock_system(&state)?;
-    let processes = windows::collect_all_processes(&mut system);
+    let mut sampling = state
+        .process_sampling
+        .lock()
+        .map_err(|_| "Process sampling state is unavailable".to_string())?;
+    let snapshot = windows::collect_all_processes(&mut system, &mut sampling);
     drop(system);
     let database = state
         .database
         .lock()
         .map_err(|_| "Intelligence database is unavailable".to_string())?;
-    crate::storage::record_process_snapshot(&database, &Utc::now().to_rfc3339(), &processes)
+    crate::storage::record_process_snapshot(&database, &snapshot.observed_at, &snapshot)
         .map_err(|error| format!("Unable to record process activity: {error}"))?;
-    Ok(processes)
+    Ok(snapshot)
 }
 
 #[tauri::command]
 pub fn get_system_details(state: State<'_, AppState>) -> Result<SystemDetails, String> {
     let mut system = windows::lock_system(&state)?;
-    Ok(windows::collect_system_details(&mut system))
+    let mut cpu_tracker = state
+        .cpu
+        .lock()
+        .map_err(|_| "CPU collector is unavailable".to_string())?;
+    Ok(windows::collect_system_details(
+        &mut system,
+        &mut cpu_tracker,
+    ))
 }
 
 #[derive(Debug, Serialize)]
@@ -230,12 +245,29 @@ pub struct CorrelationInsight {
 
 #[derive(Debug, Serialize)]
 pub struct IntelligenceFeed {
+    pub diagnostics_status: String,
     pub events: Vec<IntelligenceEvent>,
     pub correlations: Vec<CorrelationInsight>,
 }
 
 #[tauri::command]
 pub fn get_intelligence_feed(state: State<'_, AppState>) -> Result<IntelligenceFeed, String> {
+    let diagnostics_status = {
+        let mut diagnostics_state = state
+            .diagnostics
+            .lock()
+            .map_err(|_| "Windows diagnostics collector is unavailable".to_string())?;
+        if diagnostics_state.should_collect() {
+            match crate::storage::open_existing(&state.database_path) {
+                Ok(diagnostics_database) => {
+                    windows::diagnostics::collect(&diagnostics_database, &mut diagnostics_state)
+                }
+                Err(_) => diagnostics_state.report_unavailable(),
+            }
+        } else {
+            diagnostics_state.status()
+        }
+    };
     let database = state
         .database
         .lock()
@@ -244,7 +276,7 @@ pub fn get_intelligence_feed(state: State<'_, AppState>) -> Result<IntelligenceF
         "SELECT id, occurred_at, kind, title, detail, process_pid, severity FROM intelligence_events ORDER BY id DESC LIMIT 100"
     )
     .map_err(|error| error.to_string())?;
-    let events = statement
+    let mut events = statement
         .query_map([], |row| {
             Ok(IntelligenceEvent {
                 id: row.get(0)?,
@@ -261,58 +293,253 @@ pub fn get_intelligence_feed(state: State<'_, AppState>) -> Result<IntelligenceF
         .map_err(|error| error.to_string())?;
     drop(statement);
 
-    let mut correlations = Vec::new();
-    let mut pairs = database.prepare(
-        "SELECT started.id, started.occurred_at, started.title, started.detail, started.process_pid, spike.occurred_at, spike.title, (julianday(spike.occurred_at)-julianday(started.occurred_at))*86400.0 AS gap_seconds FROM intelligence_events started JOIN intelligence_events spike ON spike.kind='cpu_spike' AND started.kind='process_started' WHERE gap_seconds BETWEEN 0 AND 30 ORDER BY spike.id DESC LIMIT 12"
-    ).map_err(|error| error.to_string())?;
-    let rows = pairs
+    let mut diagnostic_statement = database
+        .prepare(
+            "SELECT id, occurred_at, channel, provider, event_id, kind, severity, summary, detail
+             FROM windows_diagnostic_events
+             ORDER BY id DESC
+             LIMIT 100",
+        )
+        .map_err(|error| error.to_string())?;
+    let diagnostic_rows = diagnostic_statement
+        .query_map([], |row| {
+            Ok(IntelligenceEvent {
+                id: -row.get::<_, i64>(0)?,
+                occurred_at: row.get(1)?,
+                kind: format!("windows_{}", row.get::<_, String>(5)?),
+                title: row.get(7)?,
+                detail: format!(
+                    "{} · {} · Event {}. {}",
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, u32>(4)?,
+                    row.get::<_, String>(8)?
+                ),
+                process_pid: None,
+                severity: row.get(6)?,
+            })
+        })
+        .map_err(|error| error.to_string())?;
+    events.extend(
+        diagnostic_rows
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|error| error.to_string())?,
+    );
+    events.sort_by(|left, right| right.occurred_at.cmp(&left.occurred_at));
+    events.truncate(100);
+
+    let correlations = build_correlations(&database)?;
+    Ok(IntelligenceFeed {
+        diagnostics_status,
+        events,
+        correlations,
+    })
+}
+
+fn build_correlations(database: &Connection) -> Result<Vec<CorrelationInsight>, String> {
+    let mut episodes = database
+        .prepare(
+            "SELECT id, occurred_at, title, detail
+             FROM intelligence_events
+             WHERE kind='cpu_pressure'
+             ORDER BY id DESC
+             LIMIT 10",
+        )
+        .map_err(|error| error.to_string())?;
+    let episode_rows = episodes
         .query_map([], |row| {
             Ok((
                 row.get::<_, i64>(0)?,
                 row.get::<_, String>(1)?,
                 row.get::<_, String>(2)?,
                 row.get::<_, String>(3)?,
-                row.get::<_, Option<u32>>(4)?,
-                row.get::<_, String>(5)?,
-                row.get::<_, String>(6)?,
-                row.get::<_, f64>(7)?,
             ))
         })
+        .map_err(|error| error.to_string())?
+        .collect::<Result<Vec<_>, _>>()
         .map_err(|error| error.to_string())?;
-    for row in rows {
-        let (id, started_at, process_title, process_detail, pid, spike_at, spike_title, gap) =
-            row.map_err(|error| error.to_string())?;
-        let seconds = gap.round() as u64;
-        correlations.push(CorrelationInsight {
-            id: format!("process-cpu-{id}"),
-            occurred_at: spike_at.clone(),
-            title: format!(
-                "{} preceded a CPU spike",
-                process_title.trim_end_matches(" started")
-            ),
-            explanation: format!(
-                "{} A CPU spike was recorded about {} seconds later. Timing suggests a possible connection, but does not prove this process caused the increase.",
-                process_detail, seconds
-            ),
-            confidence: if seconds <= 10 {
-                "moderate".into()
+    drop(episodes);
+
+    let mut correlations = Vec::new();
+    for (episode_id, episode_at, episode_title, episode_detail) in episode_rows {
+        let mut samples = database
+            .prepare(
+                "SELECT sample.pid, sample.process_started_at, sample.process_name,
+                        sample.cpu_usage_percent, sample.observed_at,
+                        sample.sample_interval_ms,
+                        (julianday(?1) - julianday(sample.observed_at)) * 86400.0 AS age_seconds
+                 FROM process_telemetry_samples AS sample
+                 JOIN (
+                     SELECT pid, process_started_at, MAX(id) AS latest_id
+                     FROM process_telemetry_samples
+                     WHERE julianday(observed_at)
+                         BETWEEN julianday(?1) - (5.0 / 86400.0) AND julianday(?1)
+                     GROUP BY pid, process_started_at
+                 ) AS latest ON latest.latest_id = sample.id
+                 ORDER BY sample.cpu_usage_percent DESC
+                 LIMIT 3",
+            )
+            .map_err(|error| error.to_string())?;
+        let rows = samples
+            .query_map([&episode_at], |row| {
+                Ok((
+                    row.get::<_, u32>(0)?,
+                    row.get::<_, u64>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, f64>(3)?,
+                    row.get::<_, String>(4)?,
+                    row.get::<_, u64>(5)?,
+                    row.get::<_, f64>(6)?,
+                ))
+            })
+            .map_err(|error| error.to_string())?;
+        let process_samples = rows
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|error| error.to_string())?;
+        drop(samples);
+
+        let mut evidence = vec![format!("{episode_title} at {episode_at}. {episode_detail}")];
+        let mut process_evidence_count = 0_usize;
+        let mut confidence_rank = 0_u8;
+        let mut process_names = Vec::new();
+
+        for (pid, started_at, name, cpu_percent, sampled_at, interval_ms, age_seconds) in
+            process_samples
+        {
+            // Discard malformed, stale, and too-short samples. A zero or invalid reading
+            // is never treated as evidence that a process was idle.
+            if !cpu_percent.is_finite()
+                || !(5.0..=100.0).contains(&cpu_percent)
+                || !(0.0..=5.0).contains(&age_seconds)
+                || !(200..=5_000).contains(&interval_ms)
+            {
+                continue;
+            }
+
+            let rank = if cpu_percent >= 35.0 && age_seconds <= 2.0 && interval_ms <= 3_000 {
+                3
+            } else if cpu_percent >= 20.0 && age_seconds <= 3.0 {
+                2
             } else {
-                "low".into()
-            },
-            evidence: vec![
-                format!(
-                    "Process appeared at {started_at} (PID {}).",
-                    pid.map(|value| value.to_string())
-                        .unwrap_or_else(|| "unknown".into())
-                ),
-                format!("{} was recorded at {}.", spike_title, spike_at),
-            ],
+                1
+            };
+            confidence_rank = confidence_rank.max(rank);
+            process_evidence_count += 1;
+            process_names.push(name.clone());
+            evidence.push(format!(
+                "Process evidence: {name} (PID {pid}, start time {started_at}) used {cpu_percent:.1}% of total machine CPU capacity at {sampled_at}; the measured process interval was {interval_ms} ms and the sample preceded the pressure event by {age_seconds:.2} seconds. This is measured contribution, not proof of sole causation."
+            ));
+        }
+
+        // Windows records are contextual evidence only. They never increase the
+        // process-attribution confidence and are not presented as causal proof.
+        let mut diagnostics = database
+            .prepare(
+                "SELECT occurred_at, channel, provider, event_id, kind, severity, summary, detail,
+                        (julianday(occurred_at) - julianday(?1)) * 86400.0 AS offset_seconds
+                 FROM windows_diagnostic_events
+                 WHERE julianday(occurred_at)
+                     BETWEEN julianday(?1) - (120.0 / 86400.0)
+                         AND julianday(?1) + (120.0 / 86400.0)
+                   AND kind IN (
+                       'display_driver_recovery',
+                       'hardware_error',
+                       'unexpected_shutdown',
+                       'graphics_live_kernel_event',
+                       'application_crash',
+                       'application_hang'
+                   )
+                 ORDER BY ABS((julianday(occurred_at) - julianday(?1)) * 86400.0)
+                 LIMIT 5",
+            )
+            .map_err(|error| error.to_string())?;
+        let diagnostic_rows = diagnostics
+            .query_map([&episode_at], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, u32>(3)?,
+                    row.get::<_, String>(4)?,
+                    row.get::<_, String>(5)?,
+                    row.get::<_, String>(6)?,
+                    row.get::<_, String>(7)?,
+                    row.get::<_, f64>(8)?,
+                ))
+            })
+            .map_err(|error| error.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|error| error.to_string())?;
+        drop(diagnostics);
+
+        for (
+            occurred_at,
+            channel,
+            provider,
+            event_id,
+            kind,
+            severity,
+            summary,
+            detail,
+            offset_seconds,
+        ) in &diagnostic_rows
+        {
+            let relation = if *offset_seconds < 0.0 {
+                format!("{:.1} seconds before", offset_seconds.abs())
+            } else {
+                format!("{offset_seconds:.1} seconds after")
+            };
+            evidence.push(format!(
+                "Windows diagnostic context: {summary} ({kind}, {severity}) was recorded {relation} the pressure event, at {occurred_at}, in the {channel} channel. Provider: {provider}; Event ID: {event_id}. {detail} This timing is contextual evidence, not proof of causation."
+            ));
+        }
+
+        if process_evidence_count == 0 && diagnostic_rows.is_empty() {
+            continue;
+        }
+
+        let title = match (process_evidence_count > 0, !diagnostic_rows.is_empty()) {
+            (true, true) => "Process activity and Windows diagnostics overlapped CPU pressure",
+            (true, false) => "Process activity contributed measurable CPU during system pressure",
+            (false, true) => "Windows diagnostic events occurred near CPU pressure",
+            (false, false) => continue,
+        };
+        let confidence = match confidence_rank {
+            3 => "high",
+            2 => "moderate",
+            _ => "low",
+        };
+        let process_context = if process_names.is_empty() {
+            "No recent process sample met ORIN's evidence thresholds.".to_string()
+        } else {
+            format!(
+                "Recent measurable process consumers included {}.",
+                process_names.join(", ")
+            )
+        };
+        let diagnostic_context = if diagnostic_rows.is_empty() {
+            "No selected Windows diagnostic event was found within two minutes of this episode."
+                .to_string()
+        } else {
+            format!(
+                "{} selected Windows diagnostic event(s) were recorded within two minutes of this episode.",
+                diagnostic_rows.len()
+            )
+        };
+
+        correlations.push(CorrelationInsight {
+            id: format!("cpu-pressure-{episode_id}"),
+            occurred_at: episode_at,
+            title: title.to_string(),
+            explanation: format!(
+                "{process_context} {diagnostic_context} ORIN groups these observations because they overlap in time. Windows diagnostic records provide context, while process CPU readings provide direct measured contribution. Neither establishes a complete root cause; this is not proof of causation. Kernel work, interrupts, hardware behavior, and sampling-window differences may also contribute."
+            ),
+            confidence: confidence.into(),
+            evidence,
         });
     }
-    Ok(IntelligenceFeed {
-        events,
-        correlations,
-    })
+
+    Ok(correlations)
 }
 
 #[derive(Debug, Serialize)]
@@ -396,7 +623,11 @@ pub fn get_resource_inspection(
     state: State<'_, AppState>,
 ) -> Result<ResourceInspection, String> {
     let mut system = windows::lock_system(&state)?;
-    let details = windows::collect_system_details(&mut system);
+    let mut cpu_tracker = state
+        .cpu
+        .lock()
+        .map_err(|_| "CPU collector is unavailable".to_string())?;
+    let details = windows::collect_system_details(&mut system, &mut cpu_tracker);
     build_resource_inspection(&resource, details)
 }
 
@@ -436,7 +667,10 @@ fn build_resource_inspection(
                 ),
                 resource_metric(
                     "Current utilization",
-                    format!("{:.1}%", details.cpu.usage_percent),
+                    details
+                        .cpu
+                        .usage_percent
+                        .map_or_else(|| "Unavailable".to_string(), |value| format!("{value:.1}%")),
                 ),
             ];
             let items = details
@@ -776,6 +1010,12 @@ pub fn terminate_process(
     started_at_epoch_seconds: u64,
     state: State<'_, AppState>,
 ) -> Result<TerminatedProcess, String> {
+    if started_at_epoch_seconds == 0 {
+        return Err(
+            "The process start time is unavailable, so its identity cannot be verified safely."
+                .to_string(),
+        );
+    }
     if pid <= 4 || pid == std::process::id() {
         return Err("Windows protected processes cannot be ended from ORIN.".to_string());
     }
@@ -805,4 +1045,120 @@ pub fn terminate_process(
     }
 
     Ok(TerminatedProcess { pid, name })
+}
+
+#[cfg(test)]
+mod intelligence_correlation_tests {
+    use super::build_correlations;
+    use crate::{
+        domain::process::{ProcessInfo, ProcessSnapshot},
+        storage,
+    };
+    use rusqlite::Connection;
+
+    fn database_with_cpu_pressure() -> (tempfile::TempDir, Connection) {
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let connection = storage::initialize(&directory.path().join("correlation-test.sqlite3"))
+            .expect("initialize test database");
+        for second in 0..5 {
+            storage::record_snapshot(
+                &connection,
+                &format!("2026-12-27T10:00:{second:02}Z"),
+                Some(85.0),
+                16_000,
+                14_000,
+                Some(50.0),
+                24,
+            )
+            .expect("record CPU pressure sample");
+        }
+        (directory, connection)
+    }
+
+    fn diagnostic_event(occurred_at: &str) -> crate::domain::diagnostics::WindowsDiagnosticEvent {
+        crate::domain::diagnostics::WindowsDiagnosticEvent {
+            channel: "System".into(),
+            record_id: 42,
+            occurred_at: occurred_at.into(),
+            provider: "Display".into(),
+            event_id: 4101,
+            kind: "display_driver_recovery".into(),
+            severity: "warning".into(),
+            summary: "Windows reported a display driver timeout and recovery".into(),
+            detail: "The event is contextual evidence, not proof of cause.".into(),
+        }
+    }
+
+    #[test]
+    fn groups_process_and_windows_evidence_into_one_pressure_episode() {
+        let (_directory, connection) = database_with_cpu_pressure();
+        let process = ProcessInfo {
+            pid: 1234,
+            parent_pid: Some(100),
+            name: "renderer.exe".into(),
+            cpu_usage_percent: Some(40.0),
+            memory_bytes: 64 * 1024 * 1024,
+            started_at_epoch_seconds: 1_700_000_000,
+        };
+        let snapshot = ProcessSnapshot::complete(vec![process])
+            .with_sampling("2026-12-27T10:00:02Z".into(), Some(2_000));
+        storage::record_process_snapshot(&connection, &snapshot.observed_at, &snapshot)
+            .expect("record process sample");
+        storage::record_windows_diagnostics(
+            &connection,
+            "System",
+            &[diagnostic_event("2026-12-27T10:00:05Z")],
+            42,
+        )
+        .expect("record diagnostic event");
+
+        let correlations = build_correlations(&connection).expect("build correlations");
+        assert_eq!(correlations.len(), 1);
+        assert_eq!(correlations[0].confidence, "high");
+        assert!(correlations[0]
+            .evidence
+            .iter()
+            .any(|item| item.contains("Process evidence")));
+        assert!(correlations[0]
+            .evidence
+            .iter()
+            .any(|item| item.contains("Windows diagnostic context")));
+        assert!(correlations[0].explanation.contains("not proof"));
+    }
+
+    #[test]
+    fn windows_diagnostic_context_is_useful_without_process_attribution() {
+        let (_directory, connection) = database_with_cpu_pressure();
+        storage::record_windows_diagnostics(
+            &connection,
+            "System",
+            &[diagnostic_event("2026-12-27T10:00:06Z")],
+            42,
+        )
+        .expect("record diagnostic event");
+
+        let correlations = build_correlations(&connection).expect("build correlations");
+        assert_eq!(correlations.len(), 1);
+        assert_eq!(correlations[0].confidence, "low");
+        assert!(correlations[0].title.contains("Windows diagnostic"));
+        assert!(!correlations[0]
+            .evidence
+            .iter()
+            .any(|item| item.contains("Process evidence")));
+    }
+
+    #[test]
+    fn unrelated_distant_windows_events_do_not_create_a_correlation() {
+        let (_directory, connection) = database_with_cpu_pressure();
+        storage::record_windows_diagnostics(
+            &connection,
+            "System",
+            &[diagnostic_event("2026-12-27T09:56:00Z")],
+            42,
+        )
+        .expect("record distant diagnostic event");
+
+        let correlations = build_correlations(&connection).expect("build correlations");
+        assert!(correlations.is_empty());
+    }
 }

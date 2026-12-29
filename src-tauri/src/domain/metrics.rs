@@ -26,6 +26,30 @@ impl MetricValue {
             status: MetricStatus::Available,
         }
     }
+
+    pub fn unavailable(unit: &'static str) -> Self {
+        Self {
+            value: None,
+            unit,
+            status: MetricStatus::Unavailable,
+        }
+    }
+
+    pub fn unsupported(unit: &'static str) -> Self {
+        Self {
+            value: None,
+            unit,
+            status: MetricStatus::Unsupported,
+        }
+    }
+
+    pub fn error(unit: &'static str) -> Self {
+        Self {
+            value: None,
+            unit,
+            status: MetricStatus::Error,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -33,6 +57,7 @@ pub struct SystemSnapshot {
     pub schema_version: u8,
     pub observed_at: String,
     pub cpu_usage_percent: MetricValue,
+    pub cpu_sample_interval_ms: Option<u64>,
     pub memory_total_bytes: u64,
     pub memory_used_bytes: u64,
     pub memory_usage_percent: MetricValue,

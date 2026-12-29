@@ -1,6 +1,6 @@
 [package]
 name = "orin"
-version = "0.3.0"
+version = "0.3.1"
 description = "ORIN system intelligence desktop application"
 authors = ["ORIN contributors"]
 edition = "2021"
@@ -20,6 +20,7 @@ tauri = { version = "2", features = [] }
 rusqlite = { version = "0.32", features = ["bundled"] }
 thiserror = "2"
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde"] }
+roxmltree = "0.20"
 
 [dev-dependencies]
 tempfile = "3"

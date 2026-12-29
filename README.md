@@ -8,7 +8,7 @@ ORIN is designed to move beyond isolated resource numbers. It records notable ch
 
 ## Project status
 
-**0.3.0 development — first intelligence layer.** The current development branch introduces a local event timeline, process hierarchy, and an initial event-correlation model. The release is not considered validated until CI and real Windows installation/runtime checks are complete.
+**0.3.1 development — telemetry reliability and diagnostic evidence.** The current development branch strengthens CPU measurement, process snapshot integrity, lifecycle-event relevance, and Windows diagnostic collection. It remains unvalidated until CI and real Windows installation/runtime checks are complete.
 
 ## Current capabilities
 
@@ -25,10 +25,17 @@ ORIN is designed to move beyond isolated resource numbers. It records notable ch
 ### 0.3.0 — First intelligence layer
 - **System Timeline:** local history of CPU threshold crossings, memory pressure transitions, and observed process starts/stops.
 - **Process Intelligence:** parent PID metadata and a hierarchy-oriented process view.
-- **Event Correlation:** identify process starts that precede CPU spikes, show supporting timestamps, and communicate uncertainty rather than claiming causation.
 - **Human-readable Insights:** concise explanations of what happened and what may be connected.
 
-Process start/stop events are currently observed while the Processes page is active. The first correlation rule is intentionally narrow; it is not a full diagnostic engine. See [the roadmap](docs/ROADMAP.md) for limitations and next steps.
+### 0.3.1 — Telemetry reliability and diagnostics (development)
+- **System CPU accuracy:** calculate total CPU utilization from Windows cumulative system-time counters and monotonic sample intervals; unsupported processor-group layouts are reported as unavailable.
+- **Process snapshot integrity:** independently enumerate Windows PIDs, verify the process set before reconciling lifecycle events, and withhold uncertain process CPU samples.
+- **Signal-focused lifecycle history:** suppress routine service and browser-child churn while preserving high-impact background processes.
+- **Windows diagnostics:** incrementally collect selected System and Application Event Log records with independent cursors, bounded lookback, throttling, and path-sanitized summaries.
+- **Evidence grouping:** combine recent process CPU measurements and nearby Windows diagnostic records around sustained CPU-pressure episodes without presenting timing as proof of causation.
+- **Continuous visible-window telemetry:** keep low-cost CPU and memory sampling active across main pages, pause when the window is hidden, and discard stale readings after long gaps.
+
+Process lifecycle history is still collected only while the Processes page is active. Windows diagnostics and correlations are evidence aids, not a complete root-cause engine. See [the roadmap](docs/ROADMAP.md) for remaining limitations and next steps.
 
 ## Product principles
 
