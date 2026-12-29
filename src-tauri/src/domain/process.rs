@@ -335,7 +335,7 @@ mod telemetry_selection_tests {
     fn memory_heavy_processes_are_sampled_even_without_a_cpu_reading() {
         let processes = vec![
             process(10, None, 300 * 1024 * 1024),
-            process(11, Some(0.5), 180 * 1024 * 1024),
+            process(11, Some(0.5), 32 * 1024 * 1024),
             process(12, Some(22.0), 40 * 1024 * 1024),
         ];
 
