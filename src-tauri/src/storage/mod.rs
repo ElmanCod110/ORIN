@@ -198,7 +198,9 @@ fn apply_migrations(connection: &mut Connection) -> Result<()> {
     if current_version < 8 {
         let tx = connection.transaction()?;
         tx.execute_batch(
-            "ALTER TABLE active_processes ADD COLUMN missing_count INTEGER NOT NULL DEFAULT 0;",
+            "ALTER TABLE active_processes ADD COLUMN missing_count INTEGER NOT NULL DEFAULT 0;
+             DELETE FROM active_processes;
+             DELETE FROM collector_state WHERE key='process_snapshot_initialized';",
         )?;
         tx.execute("INSERT INTO schema_migrations(version) VALUES (8)", [])?;
         tx.commit()?;
