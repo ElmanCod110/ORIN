@@ -865,6 +865,75 @@ mod tests {
     }
 
     #[test]
+    fn migration_nine_preserves_existing_samples_and_allows_missing_cpu() {
+        let mut connection = Connection::open_in_memory().expect("database");
+        connection
+            .execute_batch(
+                "CREATE TABLE schema_migrations (
+                    version INTEGER PRIMARY KEY NOT NULL,
+                    applied_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+                 );
+                 INSERT INTO schema_migrations(version)
+                 SELECT value FROM (SELECT 1 AS value UNION ALL SELECT 2 UNION ALL SELECT 3
+                    UNION ALL SELECT 4 UNION ALL SELECT 5 UNION ALL SELECT 6
+                    UNION ALL SELECT 7 UNION ALL SELECT 8);
+                 CREATE TABLE process_telemetry_samples (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    observed_at TEXT NOT NULL,
+                    sample_interval_ms INTEGER NOT NULL,
+                    pid INTEGER NOT NULL,
+                    process_started_at INTEGER NOT NULL,
+                    process_name TEXT NOT NULL,
+                    cpu_usage_percent REAL NOT NULL,
+                    memory_bytes INTEGER NOT NULL
+                 );
+                 CREATE INDEX idx_process_samples_time_cpu
+                    ON process_telemetry_samples(observed_at DESC, cpu_usage_percent DESC);
+                 CREATE INDEX idx_process_samples_identity_time
+                    ON process_telemetry_samples(pid, process_started_at, observed_at DESC);
+                 INSERT INTO process_telemetry_samples(
+                    id, observed_at, sample_interval_ms, pid, process_started_at,
+                    process_name, cpu_usage_percent, memory_bytes
+                 ) VALUES (42, '2026-12-28T10:00:00Z', 2000, 77, 1077,
+                           'legacy-worker.exe', 23.5, 320000000);",
+            )
+            .expect("create version 8 database");
+
+        apply_migrations(&mut connection).expect("apply migration 9");
+
+        let (cpu, memory): (f64, u64) = connection
+            .query_row(
+                "SELECT cpu_usage_percent, memory_bytes
+                 FROM process_telemetry_samples WHERE id=42",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .expect("read preserved legacy sample");
+        assert_eq!(cpu, 23.5);
+        assert_eq!(memory, 320_000_000);
+
+        connection
+            .execute(
+                "INSERT INTO process_telemetry_samples(
+                    observed_at, sample_interval_ms, pid, process_started_at,
+                    process_name, cpu_usage_percent, memory_bytes
+                 ) VALUES ('2026-12-28T10:00:02Z', 2000, 78, 1078,
+                           'memory-only.exe', NULL, 64000000)",
+                [],
+            )
+            .expect("store sample with unavailable CPU");
+
+        let missing_cpu: Option<f64> = connection
+            .query_row(
+                "SELECT cpu_usage_percent FROM process_telemetry_samples WHERE pid=78",
+                [],
+                |row| row.get(0),
+            )
+            .expect("read sample with unavailable CPU");
+        assert_eq!(missing_cpu, None);
+    }
+
+    #[test]
     fn stores_memory_samples_without_fabricating_cpu_values() {
         let connection = test_connection();
         let mut memory_heavy = process(77, "memory-worker.exe");
