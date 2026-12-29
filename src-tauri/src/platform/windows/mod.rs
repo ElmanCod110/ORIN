@@ -34,6 +34,16 @@ struct FileTime {
 extern "system" {
     fn GetSystemTimes(idle: *mut FileTime, kernel: *mut FileTime, user: *mut FileTime) -> i32;
     fn GetActiveProcessorCount(group_number: u16) -> u32;
+    fn GetTickCount64() -> u64;
+}
+
+#[cfg(target_os = "windows")]
+fn windows_boot_time_epoch_seconds() -> Option<u64> {
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let uptime_ms = unsafe { GetTickCount64() };
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_secs();
+    Some(now.saturating_sub(uptime_ms / 1000))
 }
 
 #[cfg(target_os = "windows")]
@@ -198,6 +208,7 @@ pub fn collect_all_processes(
         system.refresh_cpu_list(CpuRefreshKind::nothing());
     }
     let logical_cores = system.cpus().len();
+    let boot_time_epoch_seconds = windows_boot_time_epoch_seconds();
 
     let mut last_partial = Vec::new();
     let mut last_error = "Windows process snapshot could not be completed".to_string();
@@ -287,7 +298,8 @@ pub fn collect_all_processes(
         if updated == pids.len() && resolved == pids.len() && process_set_stable {
             let observed_at = Utc::now().to_rfc3339();
             return ProcessSnapshot::complete(last_partial)
-                .with_sampling(observed_at, sample_interval_ms);
+                .with_sampling(observed_at, sample_interval_ms)
+                .with_boot_time(boot_time_epoch_seconds);
         }
 
         last_error = format!(
