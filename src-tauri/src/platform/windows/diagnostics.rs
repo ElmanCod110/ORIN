@@ -195,7 +195,7 @@ fn run_wevtutil_query(channel: &str, query: &str) -> Result<String, String> {
         return Ok(String::new());
     }
     if !output.status.success() {
-        let detail = stderr.trim();
+        let detail = stderr.split_whitespace().collect::<Vec<_>>().join(" ");
         let detail = if detail.is_empty() {
             "Windows denied or failed the Event Log query".to_string()
         } else {
@@ -223,7 +223,7 @@ fn read_latest_record_id(channel: &str) -> Result<u64, String> {
         return Ok(0);
     }
     if !output.status.success() {
-        let detail = stderr.trim();
+        let detail = stderr.split_whitespace().collect::<Vec<_>>().join(" ");
         let detail = if detail.is_empty() {
             "Windows denied or failed the Event Log record lookup".to_string()
         } else {
