@@ -1137,7 +1137,17 @@ mod tests {
             .expect("tracked process count");
         assert_eq!(starts, 1);
         assert_eq!(stops, 0);
-        assert_eq!(tracked, 1);
+        // The previously tracked editor is retained while its creation time is unavailable,
+        // and the newly observed game is tracked. The unknown protected process is not added.
+        assert_eq!(tracked, 2);
+        let unknown_pid_tracked: bool = connection
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM active_processes WHERE pid=11)",
+                [],
+                |row| row.get(0),
+            )
+            .expect("unknown process tracking state");
+        assert!(!unknown_pid_tracked);
     }
 
     #[test]
