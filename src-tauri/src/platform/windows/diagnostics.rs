@@ -223,7 +223,13 @@ fn read_latest_record_id(channel: &str) -> Result<u64, String> {
         return Ok(0);
     }
     if !output.status.success() {
-        return Err("Unable to read the latest Windows Event Log record".to_string());
+        let detail = stderr.trim();
+        let detail = if detail.is_empty() {
+            "Windows denied or failed the Event Log record lookup".to_string()
+        } else {
+            detail.chars().take(180).collect::<String>()
+        };
+        return Err(format!("latest record lookup failed: {detail}"));
     }
     let xml = stdout;
     let document = roxmltree::Document::parse(&xml)
