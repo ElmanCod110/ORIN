@@ -22,6 +22,16 @@ Microsoft documents that `GetSystemTimes` aggregates processor time for systems 
 
 The per-logical-processor readings in the hardware inventory remain sysinfo-provided values and are not used to calculate the system-wide percentage.
 
+## Why this may differ from Task Manager
+
+A small difference from Task Manager does not by itself mean the GetSystemTimes arithmetic is wrong. ORIN currently measures time-based processor busy time (% Processor Time). On modern Windows versions, Task Manager's overall CPU display is associated with % Processor Utility, which accounts for delivered processor performance relative to its nominal capacity. These are different measurements and can diverge when the CPU changes frequency through boost, power management, or thermal limits.
+
+To identify a real collection bug rather than silently applying a correction factor, compare ORIN against both counters in Performance Monitor for the same workload and sampling window:
+- \\Processor Information(_Total)\\% Processor Time
+- \\Processor Information(_Total)\\% Processor Utility
+
+If ORIN follows Processor Time while Task Manager follows Processor Utility, the gap is a metric-definition difference. If ORIN differs materially from both counters over the same interval, investigate the counter source and sampling path. ORIN must not subtract a fixed percentage or calibrate itself to a single Task Manager screenshot. Performance counters are suitable at ORIN's one-second cadence, but Microsoft notes they are not intended for high-frequency collection above once per second.
+
 ## Windows validation procedure
 
 1. Run ORIN and Windows Task Manager side by side.
