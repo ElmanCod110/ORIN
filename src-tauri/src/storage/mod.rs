@@ -506,6 +506,36 @@ pub fn record_process_snapshot(
     let lifecycle_safe = snapshot.can_reconcile_lifecycle();
 
     if lifecycle_safe {
+        if let Some(current_boot_time) = snapshot.boot_time_epoch_seconds {
+            let previous_boot_time: Option<String> = tx
+                .query_row(
+                    "SELECT value FROM collector_state WHERE key='process_boot_time_epoch_seconds'",
+                    [],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            let boot_changed = previous_boot_time
+                .and_then(|value| value.parse::<u64>().ok())
+                .is_some_and(|previous| previous.abs_diff(current_boot_time) > 30);
+
+            if boot_changed {
+                tx.execute("DELETE FROM active_processes", [])?;
+                tx.execute(
+                    "DELETE FROM collector_state WHERE key='process_snapshot_initialized'",
+                    [],
+                )?;
+                tx.execute(
+                    "INSERT INTO intelligence_events(occurred_at,kind,title,detail,severity)
+                     VALUES (?1,'system_boot_detected','Windows restarted','The Windows boot time changed. ORIN started a fresh process baseline instead of reporting every process from the previous boot as an individual stop or start.','info')",
+                    [observed_at],
+                )?;
+            }
+            tx.execute(
+                "INSERT OR REPLACE INTO collector_state(key,value) VALUES ('process_boot_time_epoch_seconds',?1)",
+                [current_boot_time.to_string()],
+            )?;
+        }
+
         let initialized: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM collector_state WHERE key='process_snapshot_initialized')",
             [],
@@ -1143,6 +1173,48 @@ mod tests {
             )
             .expect("important service stop count");
         assert_eq!(stopped, 1);
+    }
+
+    #[test]
+    fn a_new_windows_boot_resets_process_baseline_without_a_lifecycle_flood() {
+        let connection = test_connection();
+        record_process_snapshot(
+            &connection,
+            "2026-12-27T10:00:00Z",
+            &ProcessSnapshot::complete(vec![process(10, "old-shell.exe")])
+                .with_boot_time(Some(1_800_000_000)),
+        )
+        .expect("first boot baseline");
+
+        record_process_snapshot(
+            &connection,
+            "2026-12-27T11:00:00Z",
+            &ProcessSnapshot::complete(vec![process(20, "new-shell.exe")])
+                .with_boot_time(Some(1_800_003_600)),
+        )
+        .expect("new boot baseline");
+
+        let lifecycle_events: i64 = connection
+            .query_row(
+                "SELECT COUNT(*) FROM intelligence_events WHERE kind IN ('process_started','process_stopped','process_pid_reused')",
+                [],
+                |row| row.get(0),
+            )
+            .expect("process lifecycle event count");
+        let reboot_events: i64 = connection
+            .query_row(
+                "SELECT COUNT(*) FROM intelligence_events WHERE kind='system_boot_detected'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("boot event count");
+        let active_pid: u32 = connection
+            .query_row("SELECT pid FROM active_processes", [], |row| row.get(0))
+            .expect("new active process baseline");
+
+        assert_eq!(lifecycle_events, 0);
+        assert_eq!(reboot_events, 1);
+        assert_eq!(active_pid, 20);
     }
 
     #[test]
