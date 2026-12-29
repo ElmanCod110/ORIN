@@ -190,6 +190,19 @@ fn apply_migrations(connection: &mut Connection) -> Result<()> {
         tx.execute("INSERT INTO schema_migrations(version) VALUES (7)", [])?;
         tx.commit()?;
     }
+    let current_version: i64 = connection.query_row(
+        "SELECT COALESCE(MAX(version), 0) FROM schema_migrations",
+        [],
+        |row| row.get(0),
+    )?;
+    if current_version < 8 {
+        let tx = connection.transaction()?;
+        tx.execute_batch(
+            "ALTER TABLE active_processes ADD COLUMN missing_count INTEGER NOT NULL DEFAULT 0;",
+        )?;
+        tx.execute("INSERT INTO schema_migrations(version) VALUES (8)", [])?;
+        tx.commit()?;
+    }
     Ok(())
 }
 
@@ -486,6 +499,7 @@ pub fn record_process_snapshot(
         return Ok(false);
     }
 
+    const CONFIRMED_ABSENCE_SAMPLES: i64 = 2;
     let tx = connection.unchecked_transaction()?;
     let lifecycle_safe = snapshot.can_reconcile_lifecycle();
 
@@ -496,7 +510,7 @@ pub fn record_process_snapshot(
             |row| row.get(0),
         )?;
         let mut statement = tx.prepare(
-            "SELECT pid, started_at, name, parent_pid, last_cpu_usage_percent, memory_bytes
+            "SELECT pid, started_at, name, parent_pid, last_cpu_usage_percent, memory_bytes, missing_count
              FROM active_processes",
         )?;
         let previous = statement
@@ -508,6 +522,7 @@ pub fn record_process_snapshot(
                     row.get::<_, Option<u32>>(3)?,
                     row.get::<_, Option<f32>>(4)?,
                     row.get::<_, u64>(5)?,
+                    row.get::<_, i64>(6)?,
                 ))
             })?
             .collect::<Result<Vec<_>>>()?;
@@ -515,35 +530,35 @@ pub fn record_process_snapshot(
 
         let previous_names = previous
             .iter()
-            .map(|(pid, _, name, _, _, _)| (*pid, name.clone()))
+            .map(|(pid, _, name, _, _, _, _)| (*pid, name.clone()))
             .collect::<HashMap<_, _>>();
         let current_names = snapshot
             .processes
             .iter()
             .map(|process| (process.pid, process.name.clone()))
             .collect::<HashMap<_, _>>();
-        let current_pids = snapshot
+        let current_by_pid = snapshot
             .processes
             .iter()
-            .map(|process| process.pid)
-            .collect::<std::collections::HashSet<_>>();
+            .map(|process| (process.pid, process))
+            .collect::<HashMap<_, _>>();
 
         for process in snapshot
             .processes
             .iter()
             .filter(|process| process.has_stable_identity())
         {
-            let same_identity = previous.iter().any(|(pid, started_at, _, _, _, _)| {
+            let same_identity = previous.iter().any(|(pid, started_at, _, _, _, _, _)| {
                 *pid == process.pid && *started_at == process.started_at_epoch_seconds
             });
             if same_identity || !initialized {
                 continue;
             }
 
-            if let Some((_, old_started_at, old_name, old_parent_pid, old_cpu, old_memory)) =
+            if let Some((_, old_started_at, old_name, old_parent_pid, old_cpu, old_memory, _)) =
                 previous
                     .iter()
-                    .find(|(pid, _, _, _, _, _)| *pid == process.pid)
+                    .find(|(pid, _, _, _, _, _, _)| *pid == process.pid)
             {
                 let old_is_relevant = is_lifecycle_event_relevant(
                     old_name,
@@ -594,28 +609,53 @@ pub fn record_process_snapshot(
             }
         }
 
-        for (pid, started_at, name, parent_pid, cpu_usage_percent, memory_bytes) in &previous {
-            let current_pid = current_pids.contains(pid);
-            if !current_pid
-                && initialized
-                && is_lifecycle_event_relevant(
-                    name,
-                    *parent_pid,
-                    *cpu_usage_percent,
-                    *memory_bytes,
-                    &previous_names,
-                )
-            {
-                tx.execute(
-                    "INSERT INTO intelligence_events(occurred_at,kind,title,detail,process_pid,process_started_at,severity) VALUES (?1,'process_stopped',?2,?3,?4,?5,'info')",
-                    params![
-                        observed_at,
-                        format!("{} stopped", name),
-                        format!("{} (PID {}) was absent from a complete Windows process snapshot.", name, pid),
-                        pid,
-                        started_at
-                    ],
-                )?;
+        // A single missing sample is not enough to call a process stopped. Windows process
+        // enumeration and detail collection are separate operations and can race with exits.
+        let mut retained_previous = Vec::new();
+        for (pid, started_at, name, parent_pid, cpu_usage_percent, memory_bytes, missing_count) in
+            &previous
+        {
+            match current_by_pid.get(pid) {
+                Some(current) if !current.has_stable_identity() => {
+                    // Preserve the last known identity while Windows temporarily withholds
+                    // creation time. This prevents a false stop/start when access is denied.
+                    retained_previous.push((
+                        *pid, *started_at, name.clone(), *parent_pid, *cpu_usage_percent,
+                        *memory_bytes, 0_i64,
+                    ));
+                }
+                Some(_) => {
+                    // A stable current identity is inserted below. A different start time
+                    // represents PID reuse and must replace the old row.
+                }
+                None => {
+                    let next_missing_count = missing_count.saturating_add(1);
+                    if next_missing_count < CONFIRMED_ABSENCE_SAMPLES {
+                        retained_previous.push((
+                            *pid, *started_at, name.clone(), *parent_pid, *cpu_usage_percent,
+                            *memory_bytes, next_missing_count,
+                        ));
+                    } else if initialized
+                        && is_lifecycle_event_relevant(
+                            name,
+                            *parent_pid,
+                            *cpu_usage_percent,
+                            *memory_bytes,
+                            &previous_names,
+                        )
+                    {
+                        tx.execute(
+                            "INSERT INTO intelligence_events(occurred_at,kind,title,detail,process_pid,process_started_at,severity) VALUES (?1,'process_stopped',?2,?3,?4,?5,'info')",
+                            params![
+                                observed_at,
+                                format!("{} stopped", name),
+                                format!("{} (PID {}) was absent from {CONFIRMED_ABSENCE_SAMPLES} consecutive complete Windows process snapshots.", name, pid),
+                                pid,
+                                started_at
+                            ],
+                        )?;
+                    }
+                }
             }
         }
 
@@ -626,7 +666,7 @@ pub fn record_process_snapshot(
             .filter(|process| process.has_stable_identity())
         {
             tx.execute(
-                "INSERT OR REPLACE INTO active_processes(pid,started_at,name,parent_pid,last_cpu_usage_percent,memory_bytes) VALUES (?1,?2,?3,?4,?5,?6)",
+                "INSERT OR REPLACE INTO active_processes(pid,started_at,name,parent_pid,last_cpu_usage_percent,memory_bytes,missing_count) VALUES (?1,?2,?3,?4,?5,?6,0)",
                 params![
                     process.pid,
                     process.started_at_epoch_seconds,
@@ -635,6 +675,14 @@ pub fn record_process_snapshot(
                     process.cpu_usage_percent,
                     process.memory_bytes
                 ],
+            )?;
+        }
+        for (pid, started_at, name, parent_pid, cpu_usage_percent, memory_bytes, missing_count) in
+            retained_previous
+        {
+            tx.execute(
+                "INSERT OR REPLACE INTO active_processes(pid,started_at,name,parent_pid,last_cpu_usage_percent,memory_bytes,missing_count) VALUES (?1,?2,?3,?4,?5,?6,?7)",
+                params![pid, started_at, name, parent_pid, cpu_usage_percent, memory_bytes, missing_count],
             )?;
         }
         tx.execute(
@@ -682,7 +730,6 @@ pub fn record_process_snapshot(
     tx.commit()?;
     Ok(lifecycle_safe)
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -744,7 +791,7 @@ mod tests {
                 row.get(0)
             })
             .expect("read migration version");
-        assert_eq!(version, 7);
+        assert_eq!(version, 8);
     }
 
     #[test]
@@ -1063,7 +1110,22 @@ mod tests {
             "2026-12-27T10:00:02Z",
             &ProcessSnapshot::complete(Vec::new()),
         )
-        .expect("record service host exit");
+        .expect("first missing snapshot");
+        let before_confirmation: i64 = connection
+            .query_row(
+                "SELECT COUNT(*) FROM intelligence_events WHERE kind='process_stopped' AND title='svchost.exe stopped'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("stop count before confirmation");
+        assert_eq!(before_confirmation, 0);
+
+        record_process_snapshot(
+            &connection,
+            "2026-12-27T10:00:04Z",
+            &ProcessSnapshot::complete(Vec::new()),
+        )
+        .expect("confirm service host exit");
 
         let stopped: i64 = connection
             .query_row(
