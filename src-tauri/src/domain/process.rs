@@ -27,6 +27,7 @@ pub struct ProcessSnapshot {
     pub lifecycle_safe: bool,
     pub observed_at: String,
     pub sample_interval_ms: Option<u64>,
+    pub boot_time_epoch_seconds: Option<u64>,
 }
 
 impl ProcessInfo {
@@ -85,6 +86,7 @@ impl ProcessSnapshot {
             lifecycle_safe,
             observed_at: String::new(),
             sample_interval_ms: None,
+            boot_time_epoch_seconds: None,
         }
     }
 
@@ -96,6 +98,7 @@ impl ProcessSnapshot {
             lifecycle_safe: false,
             observed_at: String::new(),
             sample_interval_ms: None,
+            boot_time_epoch_seconds: None,
         }
     }
 
@@ -107,6 +110,7 @@ impl ProcessSnapshot {
             lifecycle_safe: false,
             observed_at: String::new(),
             sample_interval_ms: None,
+            boot_time_epoch_seconds: None,
         }
     }
 
@@ -117,6 +121,11 @@ impl ProcessSnapshot {
     pub fn with_sampling(mut self, observed_at: String, sample_interval_ms: Option<u64>) -> Self {
         self.observed_at = observed_at;
         self.sample_interval_ms = sample_interval_ms;
+        self
+    }
+
+    pub fn with_boot_time(mut self, boot_time_epoch_seconds: Option<u64>) -> Self {
+        self.boot_time_epoch_seconds = boot_time_epoch_seconds;
         self
     }
 
