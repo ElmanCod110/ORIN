@@ -102,7 +102,7 @@ pub fn collect(_connection: &Connection, _state: &mut DiagnosticsCollectorState)
 fn format_channel_status(result: Result<usize, String>) -> String {
     match result {
         Ok(count) => format!("{count} relevant events"),
-        Err(_) => "unavailable (permission or Event Log error)".to_string(),
+        Err(error) => format!("unavailable ({error})"),
     }
 }
 
@@ -195,7 +195,13 @@ fn run_wevtutil_query(channel: &str, query: &str) -> Result<String, String> {
         return Ok(String::new());
     }
     if !output.status.success() {
-        return Err("Windows Event Log query failed".to_string());
+        let detail = stderr.trim();
+        let detail = if detail.is_empty() {
+            "Windows denied or failed the Event Log query".to_string()
+        } else {
+            detail.chars().take(180).collect::<String>()
+        };
+        return Err(format!("query failed: {detail}"));
     }
     Ok(stdout.into_owned())
 }
