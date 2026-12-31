@@ -373,22 +373,58 @@ fn build_process_intelligence(database: &Connection) -> Result<ProcessIntelligen
         .to_rfc3339_opts(SecondsFormat::Millis, true);
     let mut statement = database
         .prepare(
-            "SELECT pid, process_started_at, process_name,
-                    COUNT(*) AS sample_count,
-                    SUM(CASE WHEN cpu_usage_percent IS NOT NULL THEN 1 ELSE 0 END) AS cpu_sample_count,
-                    AVG(cpu_usage_percent) AS cpu_average,
-                    MAX(cpu_usage_percent) AS cpu_peak,
-                    AVG(memory_bytes) AS memory_average,
-                    MAX(memory_bytes) AS memory_peak,
-                    MIN(observed_at) AS first_observed,
-                    MAX(observed_at) AS last_observed,
-                    MAX(0.0, (julianday(MAX(observed_at)) - julianday(MIN(observed_at))) * 86400.0) AS span_seconds
-             FROM process_telemetry_samples
-             WHERE julianday(observed_at) >= julianday(?1)
-             GROUP BY pid, process_started_at, process_name
-             ORDER BY MAX(memory_bytes) DESC,
-                      MAX(COALESCE(cpu_usage_percent, 0.0)) DESC
-             LIMIT 12",
+            "WITH recent_samples AS (
+                 SELECT * FROM process_telemetry_samples
+                 WHERE julianday(observed_at) >= julianday(?1)
+             ),
+             process_aggregates AS (
+                 SELECT pid, process_started_at,
+                        COUNT(*) AS sample_count,
+                        SUM(CASE WHEN cpu_usage_percent IS NOT NULL THEN 1 ELSE 0 END) AS cpu_sample_count,
+                        AVG(cpu_usage_percent) AS cpu_average,
+                        MAX(cpu_usage_percent) AS cpu_peak,
+                        AVG(memory_bytes) AS memory_average,
+                        MAX(memory_bytes) AS memory_peak,
+                        MIN(observed_at) AS first_observed,
+                        MAX(observed_at) AS last_observed,
+                        MAX(0.0, (julianday(MAX(observed_at)) - julianday(MIN(observed_at))) * 86400.0) AS span_seconds
+                 FROM recent_samples
+                 GROUP BY pid, process_started_at
+             ),
+             selected_processes AS (
+                 SELECT pid, process_started_at FROM (
+                     SELECT pid, process_started_at
+                     FROM process_aggregates
+                     ORDER BY COALESCE(cpu_peak, 0.0) DESC
+                     LIMIT 8
+                 )
+                 UNION
+                 SELECT pid, process_started_at FROM (
+                     SELECT pid, process_started_at
+                     FROM process_aggregates
+                     ORDER BY memory_peak DESC
+                     LIMIT 8
+                 )
+             )
+             SELECT aggregate.pid, aggregate.process_started_at, latest.process_name,
+                    aggregate.sample_count, aggregate.cpu_sample_count,
+                    aggregate.cpu_average, aggregate.cpu_peak,
+                    aggregate.memory_average, aggregate.memory_peak,
+                    aggregate.first_observed, aggregate.last_observed,
+                    aggregate.span_seconds
+             FROM process_aggregates AS aggregate
+             JOIN selected_processes AS selected
+               ON selected.pid = aggregate.pid
+              AND selected.process_started_at = aggregate.process_started_at
+             JOIN recent_samples AS latest
+               ON latest.id = (
+                   SELECT MAX(candidate.id)
+                   FROM recent_samples AS candidate
+                   WHERE candidate.pid = aggregate.pid
+                     AND candidate.process_started_at = aggregate.process_started_at
+               )
+             ORDER BY aggregate.memory_peak DESC,
+                      COALESCE(aggregate.cpu_peak, 0.0) DESC",
         )
         .map_err(|error| error.to_string())?;
 
@@ -414,7 +450,10 @@ fn build_process_intelligence(database: &Connection) -> Result<ProcessIntelligen
 
             let mut findings = Vec::new();
             if sample_count < 3 || observation_span_seconds < 10.0 {
-                findings.push("Collecting more observations; no behavior pattern is inferred yet.".to_string());
+                findings.push(
+                    "Collecting more observations; no behavior pattern is inferred yet."
+                        .to_string(),
+                );
             } else {
                 if cpu_sample_count >= 3
                     && cpu_average_percent.is_some_and(|average| average >= 10.0)
@@ -432,7 +471,10 @@ fn build_process_intelligence(database: &Connection) -> Result<ProcessIntelligen
                 }
 
                 if findings.is_empty() {
-                    findings.push("No repeated high-CPU or large-memory pattern in the available samples.".to_string());
+                    findings.push(
+                        "No repeated high-CPU or large-memory pattern in the available samples."
+                            .to_string(),
+                    );
                 }
             }
 
@@ -1230,23 +1272,32 @@ mod intelligence_correlation_tests {
         for index in 0..5 {
             let observed_at = (start + ChronoDuration::seconds(index * 10))
                 .to_rfc3339_opts(SecondsFormat::Millis, true);
-            connection.execute(
-                "INSERT INTO process_telemetry_samples(
-                    observed_at,sample_interval_ms,pid,process_started_at,process_name,
-                    cpu_usage_percent,memory_bytes
-                 ) VALUES (?1,2000,1234,1700000000,'renderer.exe',15.0,629145600)",
-                [&observed_at],
-            ).expect("insert process evidence");
+            connection
+                .execute(
+                    "INSERT INTO process_telemetry_samples(
+                        observed_at,sample_interval_ms,pid,process_started_at,process_name,
+                        cpu_usage_percent,memory_bytes
+                     ) VALUES (?1,2000,1234,1700000000,'renderer.exe',15.0,629145600)",
+                    [&observed_at],
+                )
+                .expect("insert process evidence");
         }
 
-        let intelligence = build_process_intelligence(&connection).expect("build process intelligence");
+        let intelligence =
+            build_process_intelligence(&connection).expect("build process intelligence");
         assert_eq!(intelligence.process_count, 1);
         let summary = &intelligence.summaries[0];
         assert_eq!(summary.sample_count, 5);
         assert_eq!(summary.cpu_sample_count, 5);
         assert_eq!(summary.coverage, "strong");
-        assert!(summary.findings.iter().any(|finding| finding == "Repeated CPU contribution"));
-        assert!(summary.findings.iter().any(|finding| finding == "Large memory footprint"));
+        assert!(summary
+            .findings
+            .iter()
+            .any(|finding| finding == "Repeated CPU contribution"));
+        assert!(summary
+            .findings
+            .iter()
+            .any(|finding| finding == "Large memory footprint"));
     }
 
     #[test]
@@ -1254,18 +1305,24 @@ mod intelligence_correlation_tests {
         use chrono::{Duration as ChronoDuration, SecondsFormat, Utc};
 
         let (_directory, connection) = database_with_cpu_pressure();
-        let observed_at = (Utc::now() - ChronoDuration::seconds(20))
-            .to_rfc3339_opts(SecondsFormat::Millis, true);
-        connection.execute(
-            "INSERT INTO process_telemetry_samples(
-                observed_at,sample_interval_ms,pid,process_started_at,process_name,
-                cpu_usage_percent,memory_bytes
-             ) VALUES (?1,2000,4321,1700000001,'memory-heavy.exe',NULL,700000000)",
-            [&observed_at],
-        ).expect("insert memory-only process evidence");
+        let observed_at =
+            (Utc::now() - ChronoDuration::seconds(20)).to_rfc3339_opts(SecondsFormat::Millis, true);
+        connection
+            .execute(
+                "INSERT INTO process_telemetry_samples(
+                    observed_at,sample_interval_ms,pid,process_started_at,process_name,
+                    cpu_usage_percent,memory_bytes
+                 ) VALUES (?1,2000,4321,1700000001,'memory-heavy.exe',NULL,700000000)",
+                [&observed_at],
+            )
+            .expect("insert memory-only process evidence");
 
         let intelligence = build_process_intelligence(&connection).expect("build process intelligence");
-        let summary = intelligence.summaries.iter().find(|item| item.pid == 4321).expect("memory-only summary");
+        let summary = intelligence
+            .summaries
+            .iter()
+            .find(|item| item.pid == 4321)
+            .expect("memory-only summary");
         assert_eq!(summary.cpu_sample_count, 0);
         assert_eq!(summary.cpu_average_percent, None);
         assert_eq!(summary.memory_peak_bytes, 700000000);
