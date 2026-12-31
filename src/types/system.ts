@@ -17,7 +17,28 @@ export interface SystemDetails {
 }
 export interface IntelligenceEvent { id: number; occurred_at: string; kind: string; title: string; detail: string; process_pid: number | null; severity: string }
 export interface CorrelationInsight { id: string; occurred_at: string; title: string; explanation: string; confidence: "low" | "moderate" | "high"; evidence: string[] }
-export interface IntelligenceFeed { diagnostics_status: string; events: IntelligenceEvent[]; correlations: CorrelationInsight[] }
+export interface ProcessBehaviorSummary {
+ pid: number;
+ process_started_at: number;
+ name: string;
+ sample_count: number;
+ cpu_sample_count: number;
+ first_observed_at: string;
+ last_observed_at: string;
+ observation_span_seconds: number;
+ cpu_average_percent: number | null;
+ cpu_peak_percent: number | null;
+ memory_average_bytes: number;
+ memory_peak_bytes: number;
+ coverage: "limited" | "developing" | "strong";
+ findings: string[];
+}
+export interface ProcessIntelligence {
+ window_minutes: number;
+ process_count: number;
+ summaries: ProcessBehaviorSummary[];
+}
+export interface IntelligenceFeed { diagnostics_status: string; events: IntelligenceEvent[]; correlations: CorrelationInsight[]; process_intelligence: ProcessIntelligence }
 
 export type ResourceId = "cpu" | "memory" | "storage" | "network" | "gpu";
 export interface ResourceMetric { label: string; value: string; detail?: string | null }
