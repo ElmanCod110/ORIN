@@ -250,6 +250,31 @@ pub struct IntelligenceFeed {
     pub correlations: Vec<CorrelationInsight>,
 }
 
+#[derive(Debug, Serialize)]
+pub struct ProcessBehaviorSummary {
+    pub pid: u32,
+    pub process_started_at: u64,
+    pub name: String,
+    pub sample_count: u32,
+    pub cpu_sample_count: u32,
+    pub first_observed_at: String,
+    pub last_observed_at: String,
+    pub observation_span_seconds: f64,
+    pub cpu_average_percent: Option<f64>,
+    pub cpu_peak_percent: Option<f64>,
+    pub memory_average_bytes: u64,
+    pub memory_peak_bytes: u64,
+    pub coverage: String,
+    pub findings: Vec<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ProcessIntelligence {
+    pub window_minutes: u32,
+    pub process_count: usize,
+    pub summaries: Vec<ProcessBehaviorSummary>,
+}
+
 #[tauri::command]
 pub fn get_intelligence_feed(state: State<'_, AppState>) -> Result<IntelligenceFeed, String> {
     let diagnostics_status = {
@@ -329,10 +354,116 @@ pub fn get_intelligence_feed(state: State<'_, AppState>) -> Result<IntelligenceF
     events.truncate(100);
 
     let correlations = build_correlations(&database)?;
+    let process_intelligence = build_process_intelligence(&database)?;
     Ok(IntelligenceFeed {
         diagnostics_status,
         events,
         correlations,
+        process_intelligence,
+    })
+}
+
+fn build_process_intelligence(database: &Connection) -> Result<ProcessIntelligence, String> {
+    use chrono::{Duration as ChronoDuration, SecondsFormat, Utc};
+
+    const WINDOW_MINUTES: i64 = 15;
+    const LARGE_MEMORY_BYTES: u64 = 512 * 1024 * 1024;
+
+    let cutoff = (Utc::now() - ChronoDuration::minutes(WINDOW_MINUTES))
+        .to_rfc3339_opts(SecondsFormat::Millis, true);
+    let mut statement = database
+        .prepare(
+            "SELECT pid, process_started_at, process_name,
+                    COUNT(*) AS sample_count,
+                    SUM(CASE WHEN cpu_usage_percent IS NOT NULL THEN 1 ELSE 0 END) AS cpu_sample_count,
+                    AVG(cpu_usage_percent) AS cpu_average,
+                    MAX(cpu_usage_percent) AS cpu_peak,
+                    AVG(memory_bytes) AS memory_average,
+                    MAX(memory_bytes) AS memory_peak,
+                    MIN(observed_at) AS first_observed,
+                    MAX(observed_at) AS last_observed,
+                    MAX(0.0, (julianday(MAX(observed_at)) - julianday(MIN(observed_at))) * 86400.0) AS span_seconds
+             FROM process_telemetry_samples
+             WHERE julianday(observed_at) >= julianday(?1)
+             GROUP BY pid, process_started_at, process_name
+             ORDER BY MAX(memory_bytes) DESC,
+                      MAX(COALESCE(cpu_usage_percent, 0.0)) DESC
+             LIMIT 12",
+        )
+        .map_err(|error| error.to_string())?;
+
+    let rows = statement
+        .query_map([cutoff], |row| {
+            let sample_count = row.get::<_, u32>(3)?;
+            let cpu_sample_count = row.get::<_, u32>(4)?;
+            let cpu_average_percent = row.get::<_, Option<f64>>(5)?;
+            let cpu_peak_percent = row.get::<_, Option<f64>>(6)?;
+            let memory_average_bytes = row.get::<_, f64>(7)?.max(0.0) as u64;
+            let memory_peak_bytes = row.get::<_, u64>(8)?;
+            let first_observed_at = row.get::<_, String>(9)?;
+            let last_observed_at = row.get::<_, String>(10)?;
+            let observation_span_seconds = row.get::<_, f64>(11)?.max(0.0);
+
+            let coverage = if sample_count >= 10 && observation_span_seconds >= 30.0 {
+                "strong"
+            } else if sample_count >= 3 && observation_span_seconds >= 10.0 {
+                "developing"
+            } else {
+                "limited"
+            };
+
+            let mut findings = Vec::new();
+            if sample_count < 3 || observation_span_seconds < 10.0 {
+                findings.push("Collecting more observations; no behavior pattern is inferred yet.".to_string());
+            } else {
+                if cpu_sample_count >= 3
+                    && cpu_average_percent.is_some_and(|average| average >= 10.0)
+                {
+                    findings.push("Repeated CPU contribution".to_string());
+                } else if cpu_sample_count >= 3
+                    && cpu_average_percent.is_some_and(|average| average < 10.0)
+                    && cpu_peak_percent.is_some_and(|peak| peak >= 30.0)
+                {
+                    findings.push("Intermittent CPU bursts".to_string());
+                }
+
+                if memory_average_bytes >= LARGE_MEMORY_BYTES {
+                    findings.push("Large memory footprint".to_string());
+                }
+
+                if findings.is_empty() {
+                    findings.push("No repeated high-CPU or large-memory pattern in the available samples.".to_string());
+                }
+            }
+
+            Ok(ProcessBehaviorSummary {
+                pid: row.get(0)?,
+                process_started_at: row.get(1)?,
+                name: row.get(2)?,
+                sample_count,
+                cpu_sample_count,
+                first_observed_at,
+                last_observed_at,
+                observation_span_seconds,
+                cpu_average_percent,
+                cpu_peak_percent,
+                memory_average_bytes,
+                memory_peak_bytes,
+                coverage: coverage.to_string(),
+                findings,
+            })
+        })
+        .map_err(|error| error.to_string())?;
+
+    let summaries = rows
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| error.to_string())?;
+    drop(statement);
+
+    Ok(ProcessIntelligence {
+        window_minutes: WINDOW_MINUTES as u32,
+        process_count: summaries.len(),
+        summaries,
     })
 }
 
@@ -1088,6 +1219,58 @@ mod intelligence_correlation_tests {
             summary: "Windows reported a display driver timeout and recovery".into(),
             detail: "The event is contextual evidence, not proof of cause.".into(),
         }
+    }
+
+    #[test]
+    fn process_intelligence_reports_repeated_cpu_and_large_memory_patterns() {
+        use chrono::{Duration as ChronoDuration, SecondsFormat, Utc};
+
+        let (_directory, connection) = database_with_cpu_pressure();
+        let start = Utc::now() - ChronoDuration::seconds(40);
+        for index in 0..5 {
+            let observed_at = (start + ChronoDuration::seconds(index * 10))
+                .to_rfc3339_opts(SecondsFormat::Millis, true);
+            connection.execute(
+                "INSERT INTO process_telemetry_samples(
+                    observed_at,sample_interval_ms,pid,process_started_at,process_name,
+                    cpu_usage_percent,memory_bytes
+                 ) VALUES (?1,2000,1234,1700000000,'renderer.exe',15.0,629145600)",
+                [&observed_at],
+            ).expect("insert process evidence");
+        }
+
+        let intelligence = build_process_intelligence(&connection).expect("build process intelligence");
+        assert_eq!(intelligence.process_count, 1);
+        let summary = &intelligence.summaries[0];
+        assert_eq!(summary.sample_count, 5);
+        assert_eq!(summary.cpu_sample_count, 5);
+        assert_eq!(summary.coverage, "strong");
+        assert!(summary.findings.iter().any(|finding| finding == "Repeated CPU contribution"));
+        assert!(summary.findings.iter().any(|finding| finding == "Large memory footprint"));
+    }
+
+    #[test]
+    fn process_intelligence_keeps_missing_cpu_separate_from_zero() {
+        use chrono::{Duration as ChronoDuration, SecondsFormat, Utc};
+
+        let (_directory, connection) = database_with_cpu_pressure();
+        let observed_at = (Utc::now() - ChronoDuration::seconds(20))
+            .to_rfc3339_opts(SecondsFormat::Millis, true);
+        connection.execute(
+            "INSERT INTO process_telemetry_samples(
+                observed_at,sample_interval_ms,pid,process_started_at,process_name,
+                cpu_usage_percent,memory_bytes
+             ) VALUES (?1,2000,4321,1700000001,'memory-heavy.exe',NULL,700000000)",
+            [&observed_at],
+        ).expect("insert memory-only process evidence");
+
+        let intelligence = build_process_intelligence(&connection).expect("build process intelligence");
+        let summary = intelligence.summaries.iter().find(|item| item.pid == 4321).expect("memory-only summary");
+        assert_eq!(summary.cpu_sample_count, 0);
+        assert_eq!(summary.cpu_average_percent, None);
+        assert_eq!(summary.memory_peak_bytes, 700000000);
+        assert_eq!(summary.coverage, "limited");
+        assert!(summary.findings[0].contains("no behavior pattern"));
     }
 
     #[test]
