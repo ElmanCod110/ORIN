@@ -1317,7 +1317,8 @@ mod intelligence_correlation_tests {
             )
             .expect("insert memory-only process evidence");
 
-        let intelligence = build_process_intelligence(&connection).expect("build process intelligence");
+        let intelligence =
+            build_process_intelligence(&connection).expect("build process intelligence");
         let summary = intelligence
             .summaries
             .iter()
