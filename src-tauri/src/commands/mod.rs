@@ -248,6 +248,7 @@ pub struct IntelligenceFeed {
     pub diagnostics_status: String,
     pub events: Vec<IntelligenceEvent>,
     pub correlations: Vec<CorrelationInsight>,
+    pub process_intelligence: ProcessIntelligence,
 }
 
 #[derive(Debug, Serialize)]
@@ -1223,7 +1224,7 @@ pub fn terminate_process(
 
 #[cfg(test)]
 mod intelligence_correlation_tests {
-    use super::build_correlations;
+    use super::{build_correlations, build_process_intelligence};
     use crate::{
         domain::process::{ProcessInfo, ProcessSnapshot},
         storage,
