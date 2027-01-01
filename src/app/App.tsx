@@ -126,6 +126,7 @@ function Processes({processes,count,loading,snapshotStatus,snapshotMessage,query
  </section></>;
 }
 function Insights({data,loading,error,onRefresh}:{data:IntelligenceFeed|null;loading:boolean;error:string|null;onRefresh:()=>void}){
+ const processSummaries=data?.process_intelligence?.summaries??[];
  return <><div className="insight-intro"><div><span className="section-index">D / 01</span><h2>Your system's recent story</h2><p>ORIN keeps a local record of notable changes. It looks for timing patterns, not unquestionable causes.</p><small>{data?.diagnostics_status??"Windows diagnostics have not been collected yet."}</small></div><button className="outline-action" onClick={onRefresh}>REFRESH STORY</button></div>
   {error&&<div className="notice"><ShieldCheck size={16}/><span>{error}</span></div>}
   <div className="insight-grid">
@@ -136,6 +137,23 @@ function Insights({data,loading,error,onRefresh}:{data:IntelligenceFeed|null;loa
     {data?.correlations.length?<div className="correlation-list">{data.correlations.map(item=><article className="correlation-item" key={item.id}><div className="correlation-title"><b>{item.title}</b><span className={"confidence "+item.confidence}>{item.confidence==="high"?"strong evidence":item.confidence==="moderate"?"moderate evidence":"limited evidence"}</span></div><p>{item.explanation}</p><ul>{item.evidence.map((line,i)=><li key={i}>{line}</li>)}</ul></article>)}</div>:<div className="insight-empty"><b>Insufficient evidence to determine the cause.</b><span>ORIN needs a recent complete process CPU sample or selected Windows diagnostic evidence near a sustained pressure episode. Timing alone is never treated as proof of causation.</span></div>}
    </section>
   </div>
+  <section className="insight-panel process-intelligence-panel">
+   <div className="insight-panel-head"><div><span className="section-index">03 / PROCESS INTELLIGENCE</span><h3>Patterns in observed workloads</h3></div><span>{data?.process_intelligence?.process_count??0} PROCESSES</span></div>
+   <p className="process-intelligence-note">A rolling {data?.process_intelligence?.window_minutes??15}-minute view of processes ORIN actually sampled. Collection runs while the Processes page is active; a missing sample is never interpreted as zero activity.</p>
+   {loading?<div className="insight-empty">ANALYZING PROCESS OBSERVATIONS…</div>:processSummaries.length?<div className="process-intelligence-list">{processSummaries.map(item=><article className="process-intelligence-item" key={item.pid+"-"+item.process_started_at}>
+    <div className="process-intelligence-title"><div><b>{item.name}</b><span>PID {item.pid}</span></div><span className={"confidence "+item.coverage}>{item.coverage} coverage</span></div>
+    <p>{item.findings.join(" · ")}</p>
+    <div className="process-intelligence-metrics">
+     <div><span>Average CPU</span><b>{item.cpu_average_percent===null?"Unavailable":item.cpu_average_percent.toFixed(1)+"%"}</b></div>
+     <div><span>Peak CPU</span><b>{item.cpu_peak_percent===null?"Unavailable":item.cpu_peak_percent.toFixed(1)+"%"}</b></div>
+     <div><span>Average memory</span><b>{bytes(item.memory_average_bytes)}</b></div>
+     <div><span>Peak memory</span><b>{bytes(item.memory_peak_bytes)}</b></div>
+     <div><span>Observations</span><b>{item.sample_count} total / {item.cpu_sample_count} CPU</b></div>
+     <div><span>Observed span</span><b>{Math.round(item.observation_span_seconds)} sec</b></div>
+    </div>
+    <small className="process-intelligence-time">{new Date(item.first_observed_at).toLocaleTimeString()} — {new Date(item.last_observed_at).toLocaleTimeString()}</small>
+   </article>)}</div>:<div className="insight-empty"><b>No process behavior patterns yet.</b><span>Open the Processes page and leave it active while ORIN gathers repeated observations. The summaries will appear only when enough evidence is available.</span></div>}
+  </section>
   <div className="insight-footnote">LOCAL ONLY · EVIDENCE STRENGTH IS NOT CAUSAL CONFIDENCE · CORRELATIONS ARE HEURISTIC, NOT DIAGNOSES</div>
  </>;
 }

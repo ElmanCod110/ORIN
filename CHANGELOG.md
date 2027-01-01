@@ -17,6 +17,9 @@
 - Surface the actual Windows Event Log command error per channel instead of collapsing permission, query, and lookup failures into one generic status.
 - Correct the ORIN mark contrast in dark mode and ensure the sidebar version label reads 0.3.1.
 - Document why Windows Processor Time can differ from Task Manager's Processor Utility; do not apply arbitrary percentage offsets.
+- Add a rolling 15-minute Process Intelligence summary from retained process samples, separating CPU and memory evidence and reporting observation coverage.
+- Identify repeated CPU contribution, intermittent CPU bursts, and large memory footprints only after minimum sample-count and time-span requirements are met; insufficient observations remain explicitly inconclusive.
+- Keep missing CPU readings distinct from zero in process summaries and explain that process sampling occurs while the Processes page is active.
 
 **Validation status:** automated CI and physical Windows comparison are pending. A successful build alone will not be treated as proof that CPU readings match Task Manager.
 
