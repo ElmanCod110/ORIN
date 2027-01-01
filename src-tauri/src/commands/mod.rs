@@ -297,7 +297,8 @@ pub fn get_intelligence_feed(state: State<'_, AppState>) -> Result<IntelligenceF
     let database = state
         .database
         .lock()
-        .map_err(|_| "Intelligence database is unavailable".to_string())?;    let mut statement = database.prepare(
+        .map_err(|_| "Intelligence database is unavailable".to_string())?;
+    let mut statement = database.prepare(
         "SELECT id, occurred_at, kind, title, detail, process_pid, severity FROM intelligence_events ORDER BY id DESC LIMIT 100"
     )
     .map_err(|error| error.to_string())?;
@@ -596,7 +597,8 @@ fn build_correlations(database: &Connection) -> Result<Vec<CorrelationInsight>, 
                 2
             } else {
                 1
-            };            confidence_rank = confidence_rank.max(rank);
+            };
+            confidence_rank = confidence_rank.max(rank);
             process_evidence_count += 1;
             process_names.push(name.clone());
             evidence.push(format!(
@@ -895,7 +897,8 @@ fn build_resource_inspection(
                 format!(
                     "{:.1}%",
                     memory.used_bytes as f64 / memory.total_bytes as f64 * 100.0
-                )            };
+                )
+            };
             let metrics = vec![
                 resource_metric(
                     "Installed / visible",
@@ -1194,7 +1197,8 @@ pub fn terminate_process(
 
     let mut system = windows::lock_system(&state)?;
     let process_id = sysinfo::Pid::from_u32(pid);
-    let targets = [process_id];    system.refresh_processes_specifics(
+    let targets = [process_id];
+    system.refresh_processes_specifics(
         sysinfo::ProcessesToUpdate::Some(&targets),
         true,
         sysinfo::ProcessRefreshKind::nothing(),
